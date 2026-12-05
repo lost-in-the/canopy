@@ -5,6 +5,7 @@ import {
   buildConfluentHubBuses,
   canopyEdgeId,
   canopyNodeId,
+  computeDiffScorecard,
   createDiffDraft,
   createWoodsMapDataProvider,
   describeDiffOperation,
@@ -899,5 +900,101 @@ describe('Deterministic zero-overlap edge-label placement', () => {
     const rTimeAll = resolveTimelineWindow(slice, commits, 0, 1);
     expect(rTimeAll.drawnCount).toBe(3);
     expect(rTimeAll.commitCount).toBe(2);
+  });
+
+  it('folds strict 1:1 plumbing onto owning cards while preserving shared tables, builds gravity hub plates, and computes real diff scorecards + container DSM', () => {
+    const subModels = Array.from({ length: 14 }, (_, i) => ({
+      identifier: `DomainModel${String(i).padStart(2, '0')}`,
+      type: 'model',
+      domain_cluster: i < 7 ? 'ClusterA' : 'ClusterB'
+    }));
+    const graph = fromWoodsExport({
+      generation: 'g_ux',
+      title: 'UX Analytics Test',
+      units: [
+        { identifier: 'ApplicationRecord', type: 'model', domain_cluster: 'Core' },
+        { identifier: 'StationsFlowController', type: 'controller', domain_cluster: 'ClusterA' },
+        { identifier: 'FlowCoordinator', type: 'service', domain_cluster: 'ClusterA' },
+        { identifier: 'table:domain_model_00', type: 'database_table', domain_cluster: 'ClusterA' },
+        { identifier: 'table:shared_audit', type: 'database_table', domain_cluster: 'ClusterA' },
+        { identifier: 'POST /flows/run', type: 'route', domain_cluster: 'ClusterA' },
+        ...subModels
+      ],
+      edges: [
+        ...subModels.map((m) => ({
+          from: m.identifier,
+          from_type: 'model',
+          to: 'ApplicationRecord',
+          to_type: 'model',
+          via: 'inheritance'
+        })),
+        // 1:1 owned table (SHOULD fold onto DomainModel00)
+        { from: 'DomainModel00', from_type: 'model', to: 'table:domain_model_00', to_type: 'database_table', via: 'table' },
+        // Shared table owned by 2 models (MUST NEVER fold!)
+        { from: 'DomainModel00', from_type: 'model', to: 'table:shared_audit', to_type: 'database_table', via: 'table' },
+        { from: 'DomainModel01', from_type: 'model', to: 'table:shared_audit', to_type: 'database_table', via: 'table' },
+        // 1:1 route (SHOULD fold onto StationsFlowController)
+        { from: 'POST /flows/run', from_type: 'route', to: 'StationsFlowController', to_type: 'controller', via: 'route_dispatch' },
+        // Behavioral chain for real diff scorecard test
+        { from: 'StationsFlowController', from_type: 'controller', to: 'FlowCoordinator', to_type: 'service', via: 'code_reference' },
+        { from: 'FlowCoordinator', from_type: 'service', to: 'DomainModel00', to_type: 'model', via: 'code_reference' },
+        // Real cross-container foreign_key (distinct from code_reference)
+        { from: 'DomainModel08', from_type: 'model', to: 'table:domain_model_00', to_type: 'database_table', via: 'foreign_key' }
+      ]
+    });
+
+    const idx = new GraphIndex(graph);
+
+    // 1. Strict 1:1 plumbing fold
+    const foldedSlice = idx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'ClusterA', plumbingFold: true });
+    expect(foldedSlice.nodes.some((n) => n.identifier === 'table:domain_model_00')).toBe(false);
+    expect(foldedSlice.nodes.some((n) => n.identifier === 'POST /flows/run')).toBe(false);
+    expect(foldedSlice.nodes.some((n) => n.identifier === 'table:shared_audit')).toBe(true); // shared table NEVER folded!
+    const m0 = foldedSlice.nodes.find((n) => n.identifier === 'DomainModel00')!;
+    expect(m0.facets?.table).toBe('domain_model_00');
+    expect(m0.facets?.parent).toBe('ApplicationRecord');
+    const ctrl = foldedSlice.nodes.find((n) => n.identifier === 'StationsFlowController')!;
+    expect(ctrl.facets?.routes).toContain('POST /flows/run');
+    expect(foldedSlice.plumbingFoldedCount).toBeGreaterThanOrEqual(2);
+
+    // 2. Gravity-tiered Hub Plate for pure inheritance hub
+    const appRecId = canopyNodeId('ApplicationRecord', 'model');
+    const appRecSlice = idx.sliceNeighborhood({ nodeId: appRecId, groupingMode: 'domainCluster', plumbingFold: true });
+    expect(appRecSlice.hubPlate).toBeDefined();
+    expect(appRecSlice.hubPlate!.totalSubclasses).toBe(14);
+    expect(appRecSlice.hubPlate!.tiers.length).toBeGreaterThan(0);
+
+    // 3. Container-level DSM & real FK contention
+    const matrix = idx.computeOverviewMatrix({ groupingMode: 'domainCluster' });
+    expect(matrix.hasDatabaseTables).toBe(true);
+    expect(matrix.totalContainers).toBeGreaterThanOrEqual(3);
+    const clusterA = matrix.containers.find((c) => c.name === 'ClusterA')!;
+    expect(clusterA.externalFkCount).toBe(1);
+    expect(clusterA.cohesionPct).toBeGreaterThan(0);
+
+    // 4. Dynamically computed Diff Scorecard (decoupling FlowCoordinator -> DomainModel00 via async queue drops sync blast)
+    const coordId = canopyNodeId('FlowCoordinator', 'service');
+    const m0Id = canopyNodeId('DomainModel00', 'model');
+    const busId = canopyNodeId('DomainEventBus', 'queue');
+    const syncEdgeId = canopyEdgeId(['FlowCoordinator', 'service'], 'code_reference', ['DomainModel00', 'model']);
+    const diff = {
+      schemaVersion: 'arch.diff.v1' as const,
+      baseGeneration: 'g_ux',
+      title: 'Decouple DomainModel00',
+      author: { type: 'human' as const, name: 'dev' },
+      operations: [
+        { opId: 'd1', op: 'add_node' as const, node: { id: busId, identifier: 'DomainEventBus', type: 'queue', memberships: { domainCluster: 'ClusterA' } } },
+        { opId: 'd2', op: 'add_edge' as const, edge: { id: canopyEdgeId(['FlowCoordinator', 'service'], 'enqueue', ['DomainEventBus', 'queue']), source: coordId, target: busId, via: 'enqueue', async: true } },
+        { opId: 'd3', op: 'add_edge' as const, edge: { id: canopyEdgeId(['DomainEventBus', 'queue'], 'consume', ['DomainModel00', 'model']), source: busId, target: m0Id, via: 'consume', async: true } },
+        { opId: 'd4', op: 'remove_edge' as const, edgeId: syncEdgeId }
+      ]
+    };
+    const applied = applyDiff(graph, diff);
+    const scorecard = computeDiffScorecard(graph, diff, applied.graph);
+    expect(scorecard.syncDelta).toBe(-1);
+    expect(scorecard.asyncDelta).toBe(2);
+    expect(scorecard.nodesAdded).toBe(1);
+    expect(scorecard.reverseBlastBefore).toBe(2); // FlowCoordinator + StationsFlowController
+    expect(scorecard.reverseBlastAfter).toBe(0);  // Async queue broke synchronous reverse blast!
   });
 });

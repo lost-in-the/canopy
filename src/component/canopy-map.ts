@@ -1,6 +1,7 @@
 import {
   applyDiff,
   buildConfluentHubBuses,
+  computeDiffScorecard,
   createDiffDraft,
   decodeContainerCursor,
   describeDiffOperation,
@@ -45,9 +46,11 @@ import {
   type DataProvider,
   type DiffDraft,
   type DiffNote,
+  type DiffScorecard,
   type EvaluatedFlow,
   type GroupingMode,
   type OpApplyResult,
+  type OverviewMatrixData,
   type ResolvedBlastOverlay,
   type ResolvedFlowOverlay,
   type ResolvedTimelineWindow,
@@ -125,6 +128,14 @@ export class CanopyMapElement extends HTMLElement {
   private staleBaseWarning = false;
   private diffMode: 'as-is' | 'diff' | 'to-be' = 'diff';
   private diffFocus = true;
+  private blinkAsIs = false;
+  private plumbingFoldOverride: boolean | null = null;
+  private hubPlateAsGraph = false;
+  private hubPlateFilter = '';
+  private showOverviewMatrix = false;
+  private overviewMatrix: OverviewMatrixData | null = null;
+  private matrixSort: 'leaks' | 'cohesion' | 'units' | 'fk' = 'leaks';
+  private matrixFilter = '';
   private activeNavTarget:
     | { kind: 'overview' }
     | { kind: 'container'; containerName: string }
@@ -209,6 +220,9 @@ export class CanopyMapElement extends HTMLElement {
   private noticeEl!: HTMLElement;
   private overlayBarEl!: HTMLElement;
   private resetLayoutBtnEl!: HTMLButtonElement;
+  private zoomHudEl!: HTMLElement;
+  private hubPlateLayerEl!: HTMLElement;
+  private atlasLayerEl!: HTMLElement;
   private viewportEl!: HTMLElement;
   private svgScene!: SVGSVGElement;
   private cameraG!: SVGGElement;
@@ -528,6 +542,7 @@ export class CanopyMapElement extends HTMLElement {
     this.svgScene.appendChild(this.cameraG);
 
     const zoomHud = h('div', { class: 'zoom-hud' });
+    this.zoomHudEl = zoomHud;
     this.resetLayoutBtnEl = h('button', {
       type: 'button',
       class: 'btn hidden',
@@ -553,7 +568,9 @@ export class CanopyMapElement extends HTMLElement {
     this.expandBtnEl.addEventListener('click', () => this.setExpanded(!this.isExpanded));
     zoomHud.append(this.resetLayoutBtnEl, btnOut, btnFit, btnIn, this.expandBtnEl);
 
-    this.viewportEl.append(hudTop, this.svgScene, zoomHud);
+    this.hubPlateLayerEl = h('div', { class: 'hub-plate-layer hidden', role: 'region', 'aria-label': 'Gravity-tiered inheritance subclasses' });
+    this.atlasLayerEl = h('div', { class: 'atlas-layer hidden', role: 'region', 'aria-label': 'Container coupling matrix and boundary health' });
+    this.viewportEl.append(hudTop, this.svgScene, this.hubPlateLayerEl, this.atlasLayerEl, zoomHud);
 
     // Accessible Outline & Relations side panel (synced to active view)
     this.sidePanelEl = h('aside', { class: 'side-panel hidden', 'aria-label': 'Accessible outline and relationships' });
@@ -1235,12 +1252,15 @@ export class CanopyMapElement extends HTMLElement {
 
   async loadOverview(): Promise<void> {
     this.activeNavTarget = { kind: 'overview' };
+    this.hubPlateAsGraph = false;
     const { seq, signal } = this.beginNavigation();
     const mode = this.groupingMode;
     const includeRemoved = this.diffMode !== 'to-be';
 
     let slice: ArchSliceV1 | null = null;
     if (this.provider) {
+      this.showOverviewMatrix = false;
+      this.overviewMatrix = null;
       slice = await this.provider.loadOverview({ generation: this.currentSlice?.generation, groupingMode: mode, signal });
     } else {
       try {
@@ -1249,9 +1269,62 @@ export class CanopyMapElement extends HTMLElement {
       } catch {
         slice = this.localIndex?.sliceOverview({ groupingMode: mode, includeRemoved }) ?? null;
       }
+      if (this.showOverviewMatrix) {
+        await this.loadOverviewMatrixData(mode, includeRemoved);
+      }
     }
     if (seq !== this.navSeq || !slice) return;
     await this.commitArchitectureSlice(slice, seq);
+  }
+
+  private async loadOverviewMatrixData(mode: GroupingMode, includeRemoved: boolean): Promise<void> {
+    if (this.provider) {
+      this.overviewMatrix = null;
+      return;
+    }
+    try {
+      this.overviewMatrix = await this.callIndexWorker('overview-matrix', { groupingMode: mode, maxMatrix: 20, includeRemoved });
+    } catch {
+      this.overviewMatrix = this.localIndex?.computeOverviewMatrix({ groupingMode: mode, maxMatrix: 20, includeRemoved }) ?? null;
+    }
+  }
+
+  private isPlumbingFoldActive(): boolean {
+    if (this.plumbingFoldOverride !== null) return this.plumbingFoldOverride;
+    return this.presetId === 'rails-woods';
+  }
+
+  async setPlumbingFold(enabled: boolean): Promise<void> {
+    this.plumbingFoldOverride = enabled;
+    if (this.activeNavTarget.kind === 'container') {
+      await this.drillIntoContainer(this.activeNavTarget.containerName);
+    } else if (this.activeNavTarget.kind === 'neighborhood') {
+      await this.focusNeighborhood(this.activeNavTarget.nodeId);
+    }
+  }
+
+  setBlinkAsIs(enabled: boolean): void {
+    this.blinkAsIs = enabled;
+    this.svgScene.classList.toggle('blink-asis', this.blinkAsIs);
+    this.renderOverlayBar();
+  }
+
+  async setOverviewMatrixMode(enabled: boolean): Promise<void> {
+    if (this.provider) return;
+    this.showOverviewMatrix = enabled;
+    if (enabled && this.currentSlice?.viewKind === 'overview') {
+      await this.loadOverviewMatrixData(this.groupingMode, this.diffMode !== 'to-be');
+    }
+    this.syncViewportLayers();
+    if (this.currentSlice && this.currentLayout) {
+      this.renderArchitectureHud(this.currentSlice, this.currentLayout);
+    }
+  }
+
+  setHubPlateGraphMode(asGraph: boolean): void {
+    this.hubPlateAsGraph = asGraph;
+    this.syncViewportLayers();
+    if (asGraph) this.fitSmart();
   }
 
   async setDiffFocus(enabled: boolean): Promise<void> {
@@ -1337,20 +1410,23 @@ export class CanopyMapElement extends HTMLElement {
 
   async drillIntoContainer(containerName: string): Promise<void> {
     this.activeNavTarget = { kind: 'container', containerName };
+    this.showOverviewMatrix = false;
+    this.hubPlateAsGraph = false;
     const { seq, signal } = this.beginNavigation();
     const mode = this.groupingMode;
     const includeRemoved = this.diffMode !== 'to-be';
     const diffFocus = this.diffMode === 'diff' && this.diffFocus;
+    const plumbingFold = this.isPlumbingFoldActive();
 
     let slice: ArchSliceV1 | null = null;
     if (this.provider && this.currentSlice) {
       slice = await this.provider.loadContainer({ generation: this.currentSlice.generation, groupingMode: mode, containerName, signal });
     } else {
       try {
-        const res = await this.callIndexWorker('container', { groupingMode: mode, containerName, includeRemoved, diffFocus });
+        const res = await this.callIndexWorker('container', { groupingMode: mode, containerName, includeRemoved, diffFocus, plumbingFold });
         slice = res.slice;
       } catch {
-        slice = this.localIndex?.sliceContainer({ groupingMode: mode, containerName, includeRemoved, diffFocus }) ?? null;
+        slice = this.localIndex?.sliceContainer({ groupingMode: mode, containerName, includeRemoved, diffFocus, plumbingFold }) ?? null;
       }
     }
     if (seq !== this.navSeq || !slice) return;
@@ -1360,17 +1436,21 @@ export class CanopyMapElement extends HTMLElement {
 
   async focusNeighborhood(nodeId: string): Promise<void> {
     this.activeNavTarget = { kind: 'neighborhood', nodeId };
+    this.showOverviewMatrix = false;
+    this.hubPlateAsGraph = false;
+    this.hubPlateFilter = '';
     const { seq, signal } = this.beginNavigation();
     const includeRemoved = this.diffMode !== 'to-be';
+    const plumbingFold = this.isPlumbingFoldActive();
     let slice: ArchSliceV1 | null = null;
     if (this.provider && this.currentSlice) {
       slice = await this.provider.loadNeighborhood({ generation: this.currentSlice.generation, nodeId, signal });
     } else {
       try {
-        const res = await this.callIndexWorker('neighborhood', { nodeId, groupingMode: this.groupingMode, includeRemoved });
+        const res = await this.callIndexWorker('neighborhood', { nodeId, groupingMode: this.groupingMode, includeRemoved, plumbingFold });
         slice = res.slice;
       } catch {
-        slice = this.localIndex?.sliceNeighborhood({ nodeId, groupingMode: this.groupingMode, includeRemoved }) ?? null;
+        slice = this.localIndex?.sliceNeighborhood({ nodeId, groupingMode: this.groupingMode, includeRemoved, plumbingFold }) ?? null;
       }
     }
     if (seq !== this.navSeq || !slice) return;
@@ -1488,12 +1568,15 @@ export class CanopyMapElement extends HTMLElement {
     this.pinnedBusId = null;
 
     this.renderArchitectureSvg(slice, layout);
+    this.blinkAsIs = false;
+    this.svgScene.classList.remove('blink-asis');
     this.renderOverlayBar();
     this.applyHighlightClasses();
 
     // Smart readable viewport fit: clamp automatic zoom >= READABLE_ZOOM centered on diff / overlay / hub focus
     this.fitSmart();
     this.syncSceneLod();
+    this.syncViewportLayers();
     this.renderArchitectureHud(slice, layout);
     this.renderOutline();
     this.renderEditorPanel();
@@ -1512,7 +1595,16 @@ export class CanopyMapElement extends HTMLElement {
 
   private subtitleFor(n: SliceNode): string {
     if (n.unitCount !== undefined) return `${n.unitCount} ${n.unitCount === 1 ? 'unit' : 'units'}`;
+    if (n.facets?.table) return truncateText(`⛁ ${n.facets.table}`, 28);
+    if (n.facets?.routes && n.facets.routes.length > 0) {
+      const vwPart = n.facets.views?.length ? ` · ${n.facets.views.length} vws` : '';
+      return `${n.facets.routes.length} rts${vwPart}`;
+    }
     if (n.identifier && n.identifier !== n.label) return truncateText(n.identifier, 28);
+    if (n.degIn !== undefined || n.degOut !== undefined) {
+      const cPart = n.facets?.concerns?.length ? ` · ◇ ${n.facets.concerns[0]}` : '';
+      return truncateText(`${n.degIn ?? 0}↓ ${n.degOut ?? 0}↑${cPart}`, 28);
+    }
     return n.type;
   }
 
@@ -1550,6 +1642,10 @@ export class CanopyMapElement extends HTMLElement {
     this.nodesG.replaceChildren();
     this.edgeLabelsG.replaceChildren();
     this.notesG.replaceChildren();
+    this.hubPlateLayerEl.classList.add('hidden');
+    this.atlasLayerEl.classList.add('hidden');
+    this.svgScene.classList.remove('hidden');
+    this.zoomHudEl.classList.remove('hidden');
   }
 
   private drawCardSvg(opts: {
@@ -1571,7 +1667,7 @@ export class CanopyMapElement extends HTMLElement {
     const statusCls = opts.status && opts.status !== 'existing' ? ` status-${opts.status}` : '';
     const kindCls = `kind-${opts.kind}`;
     const g = svgEl('g', {
-      class: `node-g${opts.extraClass ? ` ${opts.extraClass}` : ''}`,
+      class: `node-g${statusCls}${opts.extraClass ? ` ${opts.extraClass}` : ''}`,
       'data-node-id': opts.id,
       transform: `translate(${opts.x}, ${opts.y})`
     }) as SVGGElement;
@@ -1881,8 +1977,9 @@ export class CanopyMapElement extends HTMLElement {
       const lbl = edgeLabelText.get(se.id);
       const pos = placedLabels.get(se.id);
       if (lbl && pos) {
+        const isLowSignal = (se.via === 'code_reference' || lbl === 'code_reference') && (!se.status || se.status === 'existing');
         const lg = svgEl('g', {
-          class: `edge-lbl-g${pos.visible ? '' : ' suppressed'}${statusCls}`,
+          class: `edge-lbl-g${pos.visible ? '' : ' suppressed'}${isLowSignal ? ' low-signal' : ''}${statusCls}`,
           'data-edge-id': se.id,
           'data-source': se.source,
           'data-target': se.target
@@ -2623,6 +2720,20 @@ export class CanopyMapElement extends HTMLElement {
   private renderArchitectureHud(slice: ArchSliceV1, layout: LayoutResult): void {
     if (slice.viewKind === 'overview') {
       this.crumbEl.replaceChildren(h('strong', {}, `Overview (${slice.groupingMode})`));
+      if (!this.provider) {
+        const matrixBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'crumb-pill',
+            'data-action': 'toggle-matrix',
+            'aria-pressed': String(this.showOverviewMatrix)
+          },
+          this.showOverviewMatrix ? 'Graph view' : 'Matrix & Boundaries'
+        );
+        matrixBtn.addEventListener('click', () => void this.setOverviewMatrixMode(!this.showOverviewMatrix));
+        this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), matrixBtn);
+      }
     } else {
       const backBtn = h('button', { type: 'button' }, '← Overview');
       backBtn.addEventListener('click', () => void this.loadOverview());
@@ -2659,6 +2770,36 @@ export class CanopyMapElement extends HTMLElement {
         );
         toggleFocusBtn.addEventListener('click', () => void this.setDiffFocus(true));
         this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), toggleFocusBtn);
+      }
+      const folded = slice.plumbingFoldedCount ?? 0;
+      if (!this.provider && !slice.hubPlate && (folded > 0 || this.plumbingFoldOverride === false)) {
+        const isFolded = this.isPlumbingFoldActive();
+        const plumbBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'crumb-pill',
+            'data-action': 'toggle-plumbing',
+            'aria-pressed': String(!isFolded)
+          },
+          isFolded ? `Plumbing (${folded} folded)` : 'Fold plumbing'
+        );
+        plumbBtn.addEventListener('click', () => void this.setPlumbingFold(!isFolded));
+        this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), plumbBtn);
+      }
+      if (slice.hubPlate) {
+        const plateBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'crumb-pill',
+            'data-action': 'toggle-hub-plate',
+            'aria-pressed': String(!this.hubPlateAsGraph)
+          },
+          this.hubPlateAsGraph ? 'Gravity matrix' : 'Star graph'
+        );
+        plateBtn.addEventListener('click', () => this.setHubPlateGraphMode(!this.hubPlateAsGraph));
+        this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), plateBtn);
       }
       if (slice.nextCursor && slice.focusNodeId) {
         const nextBtn = h('button', { type: 'button' }, 'Next page →');
@@ -3513,10 +3654,26 @@ export class CanopyMapElement extends HTMLElement {
   }
 
   private renderOverlayBar(): void {
+    const hasExplicitOverlay = Boolean(this.blastOverlay || this.flowOverlay || this.timelineCommits);
+    const showingNonGraphLayer =
+      (this.currentSlice?.viewKind === 'overview' && this.showOverviewMatrix) ||
+      (Boolean(this.currentSlice?.hubPlate) && !this.hubPlateAsGraph);
+    const hasDiffSlice =
+      !hasExplicitOverlay &&
+      !showingNonGraphLayer &&
+      this.viewMode === 'architecture' &&
+      this.diffMode === 'diff' &&
+      Boolean(this.baseGraph && this.activeDiff && this.appliedGraph && this.activeDiff.operations.length > 0) &&
+      Boolean(
+        this.currentSlice &&
+          (this.currentSlice.nodes.some((n) => n.status && n.status !== 'existing') ||
+            this.currentSlice.edges.some((e) => e.status && e.status !== 'existing'))
+      );
+
     const show =
       this.viewMode === 'architecture' &&
       Boolean(this.currentSlice) &&
-      Boolean(this.blastOverlay || this.flowOverlay || this.timelineCommits);
+      (hasExplicitOverlay || hasDiffSlice);
     this.overlayBarEl.classList.toggle('hidden', !show);
     if (!show || !this.currentSlice) {
       this.overlayBarEl.replaceChildren();
@@ -3611,6 +3768,45 @@ export class CanopyMapElement extends HTMLElement {
         toInput,
         statusSpan
       );
+    } else if (hasDiffSlice && this.baseGraph && this.activeDiff && this.appliedGraph) {
+      const sc: DiffScorecard = computeDiffScorecard(this.baseGraph, this.activeDiff, this.appliedGraph);
+      const fmtDelta = (n: number) => (n > 0 ? `+${n}` : String(n));
+      left.append(
+        h('span', { class: 'ov-pill kind-diff' }, truncateText(this.activeDiff.title || 'Proposal', 34)),
+        h('span', { class: `ov-metric ${sc.syncDelta < 0 ? 'm-good' : sc.syncDelta > 0 ? 'm-warn' : ''}` }, `Sync ${fmtDelta(sc.syncDelta)}`),
+        h('span', { class: `ov-metric ${sc.asyncDelta > 0 ? 'm-good' : ''}` }, `Async ${fmtDelta(sc.asyncDelta)}`)
+      );
+      if (sc.crossBoundaryDelta !== 0) {
+        left.append(
+          h('span', { class: `ov-metric ${sc.crossBoundaryDelta < 0 ? 'm-good' : 'm-warn'}` }, `Cross-domain ${fmtDelta(sc.crossBoundaryDelta)}`)
+        );
+      }
+      if (sc.focusLabel && sc.reverseBlastBefore !== sc.reverseBlastAfter) {
+        const improved = sc.reverseBlastAfter < sc.reverseBlastBefore;
+        left.append(
+          h(
+            'span',
+            { class: `ov-metric ${improved ? 'm-good' : 'm-warn'}` },
+            `2-hop sync blast ${sc.reverseBlastBefore}→${sc.reverseBlastAfter}`
+          )
+        );
+      }
+
+      const blinkBtn = h(
+        'button',
+        {
+          type: 'button',
+          class: `ov-btn blink-btn${this.blinkAsIs ? ' active' : ''}`,
+          'data-action': 'blink-asis',
+          'aria-pressed': String(this.blinkAsIs),
+          title: 'Toggle in-place As-Is preview with zero layout shift'
+        },
+        this.blinkAsIs ? 'Viewing: As-Is' : 'Blink As-Is'
+      );
+      blinkBtn.addEventListener('click', () => this.setBlinkAsIs(!this.blinkAsIs));
+      right.appendChild(blinkBtn);
+      this.overlayBarEl.replaceChildren(left, right);
+      return;
     }
 
     const clearBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'clear' }, 'Clear');
@@ -3618,6 +3814,275 @@ export class CanopyMapElement extends HTMLElement {
     right.appendChild(clearBtn);
 
     this.overlayBarEl.replaceChildren(left, right);
+  }
+
+  private syncViewportLayers(): void {
+    const showPlate =
+      this.viewMode === 'architecture' &&
+      Boolean(this.currentSlice?.hubPlate) &&
+      !this.hubPlateAsGraph;
+    const showMatrix =
+      this.viewMode === 'architecture' &&
+      this.currentSlice?.viewKind === 'overview' &&
+      this.showOverviewMatrix &&
+      Boolean(this.overviewMatrix);
+
+    this.hubPlateLayerEl.classList.toggle('hidden', !showPlate);
+    this.atlasLayerEl.classList.toggle('hidden', !showMatrix);
+    const hideSvg = showPlate || showMatrix;
+    this.svgScene.classList.toggle('hidden', hideSvg);
+    this.zoomHudEl.classList.toggle('hidden', hideSvg);
+    this.renderOverlayBar();
+
+    if (showPlate) this.renderHubPlateLayer();
+    if (showMatrix) this.renderAtlasMatrixLayer();
+  }
+
+  private renderHubPlateLayer(): void {
+    const plate = this.currentSlice?.hubPlate;
+    if (!plate) return;
+    const q = this.hubPlateFilter.trim().toLowerCase();
+
+    const head = h('div', { class: 'hp-head' });
+    const titleWrap = h('div', { class: 'hp-title-wrap' });
+    titleWrap.append(
+      h('h3', { class: 'hp-title' }, `${plate.hubLabel} — ${plate.totalSubclasses} Inheriting Units`),
+      h('span', { class: 'hp-sub' }, 'Gravity-tiered by behavioral coupling · click any unit to inspect')
+    );
+
+    const filterInput = h('input', {
+      type: 'search',
+      class: 'hp-filter',
+      placeholder: `Filter ${plate.totalSubclasses} subclasses…`,
+      value: this.hubPlateFilter,
+      'aria-label': `Filter subclasses of ${plate.hubLabel}`
+    });
+    filterInput.addEventListener('input', () => {
+      this.hubPlateFilter = filterInput.value;
+      this.renderHubPlateLayer();
+      const restored = this.hubPlateLayerEl.querySelector<HTMLInputElement>('.hp-filter');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(restored.value.length, restored.value.length);
+      }
+    });
+    head.append(titleWrap, filterInput);
+
+    const tiersWrap = h('div', { class: 'hp-tiers' });
+    let totalShown = 0;
+    for (const tier of plate.tiers) {
+      const filtered = q
+        ? tier.items.filter((it) => it.label.toLowerCase().includes(q) || it.identifier.toLowerCase().includes(q))
+        : tier.items;
+      if (filtered.length === 0) continue;
+      totalShown += filtered.length;
+
+      const sec = h('section', { class: 'hp-tier' });
+      sec.appendChild(h('div', { class: 'hp-tier-label' }, `${tier.label} (${filtered.length})`));
+      const grid = h('div', { class: 'hp-grid' });
+      for (const item of filtered) {
+        const cell = h('button', {
+          type: 'button',
+          class: 'hp-cell',
+          'data-hp-id': item.id,
+          title: `${item.identifier} (${item.degIn} in / ${item.degOut} out)`
+        });
+        cell.append(
+          h('span', { class: 'hp-cell-name' }, item.label),
+          h('span', { class: 'hp-cell-deg' }, `${item.degIn}↓ ${item.degOut}↑`)
+        );
+        cell.addEventListener('click', () => void this.focusNeighborhood(item.id));
+        grid.appendChild(cell);
+      }
+      sec.appendChild(grid);
+      tiersWrap.appendChild(sec);
+    }
+
+    if (totalShown === 0) {
+      tiersWrap.appendChild(h('div', { class: 'hp-empty' }, `No subclasses matching "${this.hubPlateFilter}".`));
+    }
+    this.hubPlateLayerEl.replaceChildren(head, tiersWrap);
+  }
+
+  private renderAtlasMatrixLayer(): void {
+    const data = this.overviewMatrix;
+    if (!data) return;
+
+    const totalEdges = data.totalInternalEdges + data.totalCrossEdges;
+    const crossPct = totalEdges > 0 ? Math.round((100 * data.totalCrossEdges) / totalEdges) : 0;
+
+    const summary = h('div', { class: 'atlas-summary' });
+    const leftStats = h('div', { class: 'ov-group' });
+    leftStats.append(
+      h('strong', { class: 'atlas-title' }, `${data.totalContainers} ${data.groupingMode} boundaries`),
+      h('span', { class: 'ov-metric m-good' }, `${data.totalInternalEdges.toLocaleString()} internal`),
+      h('span', { class: `ov-metric ${crossPct >= 50 ? 'm-warn' : ''}` }, `${data.totalCrossEdges.toLocaleString()} cross-boundary (${crossPct}%)`)
+    );
+    summary.append(leftStats);
+
+    const grid = h('div', { class: 'atlas-grid' });
+
+    // Left panel: Pure-SVG Top-20 Container Coupling Matrix (DSM)
+    const dsmPanel = h('div', { class: 'dsm-panel' });
+    dsmPanel.appendChild(h('div', { class: 'hp-tier-label' }, `Top-${data.topMatrixNames.length} Container Coupling Matrix (row → col)`));
+
+    const n = Math.max(1, data.topMatrixNames.length);
+    const margin = 92;
+    const board = 240;
+    const cell = board / n;
+    const sizeW = margin + board + 40;
+    const sizeH = margin + board + 10;
+
+    const dsmSvg = svgEl('svg', { class: 'dsm-svg', viewBox: `0 0 ${sizeW} ${sizeH}`, role: 'img', 'aria-label': 'Container coupling matrix' });
+    const readout = h('div', { class: 'dsm-readout' }, 'Hover a cell or label to inspect coupling; click to drill into a container.');
+
+    const hlRow = svgEl('rect', { x: margin, y: margin, width: board, height: cell, class: 'dsm-hl hidden' });
+    const hlCol = svgEl('rect', { x: margin, y: margin, width: cell, height: board, class: 'dsm-hl hidden' });
+
+    for (let i = 0; i < data.topMatrixNames.length; i++) {
+      const name = data.topMatrixNames[i]!;
+      const pos = margin + i * cell;
+      dsmSvg.appendChild(svgEl('line', { x1: margin, y1: pos, x2: margin + board, y2: pos, class: 'dsm-grid-line' }));
+      dsmSvg.appendChild(svgEl('line', { x1: pos, y1: margin, x2: pos, y2: margin + board, class: 'dsm-grid-line' }));
+
+      const shortLbl = truncateText(name, 13);
+      const rowTxt = svgEl('text', { x: margin - 5, y: pos + cell * 0.72, 'text-anchor': 'end', class: 'dsm-lbl' }, shortLbl);
+      const colTxt = svgEl(
+        'text',
+        { x: 0, y: 0, transform: `translate(${(pos + cell * 0.72).toFixed(1)}, ${margin - 5}) rotate(-52)`, 'text-anchor': 'start', class: 'dsm-lbl' },
+        shortLbl
+      );
+      const onLblEnter = () => {
+        hlRow.setAttribute('y', String(pos));
+        hlCol.setAttribute('x', String(pos));
+        hlRow.classList.remove('hidden');
+        hlCol.classList.remove('hidden');
+        const cStat = data.containers.find((c) => c.name === name);
+        readout.textContent = cStat
+          ? `${name}: ${cStat.unitCount} units · ${cStat.cohesionPct}% cohesion · ${cStat.leakIn}← / ${cStat.leakOut}→`
+          : name;
+      };
+      const onLblClick = () => void this.drillIntoContainer(name);
+      rowTxt.addEventListener('mouseenter', onLblEnter);
+      colTxt.addEventListener('mouseenter', onLblEnter);
+      rowTxt.addEventListener('click', onLblClick);
+      colTxt.addEventListener('click', onLblClick);
+      dsmSvg.append(rowTxt, colTxt);
+      dsmSvg.appendChild(svgEl('circle', { cx: pos + cell / 2, cy: pos + cell / 2, r: 2.2, class: 'dsm-diag' }));
+    }
+
+    dsmSvg.appendChild(svgEl('rect', { x: margin, y: margin, width: board, height: board, class: 'dsm-frame' }));
+    dsmSvg.append(hlRow, hlCol);
+
+    const maxW = Math.max(1, ...data.matrixCells.map((c) => c.weight));
+    for (const mc of data.matrixCells) {
+      const x = margin + mc.col * cell + 1.4;
+      const y = margin + mc.row * cell + 1.4;
+      const w = Math.max(2, cell - 2.8);
+      const tier = mc.weight >= maxW * 0.5 ? 'heavy' : mc.weight >= maxW * 0.2 ? 'mid' : 'light';
+      const cellEl = svgEl('rect', {
+        x: x.toFixed(1),
+        y: y.toFixed(1),
+        width: w.toFixed(1),
+        height: w.toFixed(1),
+        rx: 1.5,
+        class: `dsm-cell tier-${tier}${mc.asyncCount > mc.weight / 2 ? ' async' : ''}`
+      });
+      const srcName = data.topMatrixNames[mc.row]!;
+      const tgtName = data.topMatrixNames[mc.col]!;
+      cellEl.addEventListener('mouseenter', () => {
+        hlRow.setAttribute('y', String(margin + mc.row * cell));
+        hlCol.setAttribute('x', String(margin + mc.col * cell));
+        hlRow.classList.remove('hidden');
+        hlCol.classList.remove('hidden');
+        readout.textContent = `${srcName} → ${tgtName}: ${mc.weight} ${mc.weight === 1 ? 'edge' : 'edges'} · click to drill`;
+      });
+      cellEl.addEventListener('click', () => void this.drillIntoContainer(tgtName));
+      dsmSvg.appendChild(cellEl);
+    }
+
+    dsmSvg.addEventListener('mouseleave', () => {
+      hlRow.classList.add('hidden');
+      hlCol.classList.add('hidden');
+    });
+
+    dsmPanel.append(dsmSvg, readout);
+
+    // Right panel: Searchable & Sortable All-Containers Boundary Health Directory (zero inaccessible slices!)
+    const dirPanel = h('div', { class: 'dir-panel' });
+    const dirTop = h('div', { class: 'dir-controls' });
+    const dirFilterInput = h('input', {
+      type: 'search',
+      class: 'hp-filter',
+      placeholder: `Filter all ${data.totalContainers} containers…`,
+      value: this.matrixFilter,
+      'aria-label': 'Filter containers'
+    });
+    dirFilterInput.addEventListener('input', () => {
+      this.matrixFilter = dirFilterInput.value;
+      this.renderAtlasMatrixLayer();
+      const restored = this.atlasLayerEl.querySelector<HTMLInputElement>('.dir-panel .hp-filter');
+      if (restored) {
+        restored.focus();
+        restored.setSelectionRange(restored.value.length, restored.value.length);
+      }
+    });
+
+    const sortSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Sort containers' });
+    const sortOptions: Array<['leaks' | 'cohesion' | 'units' | 'fk', string]> = [
+      ['leaks', 'Leaks'],
+      ['cohesion', 'Cohesion'],
+      ['units', 'Units'],
+      ...(data.hasDatabaseTables ? ([['fk', 'FKs']] as Array<['fk', string]>) : [])
+    ];
+    for (const [sid, sLbl] of sortOptions) {
+      const b = h('button', { type: 'button', 'aria-pressed': String(this.matrixSort === sid) }, sLbl);
+      b.addEventListener('click', () => {
+        this.matrixSort = sid;
+        this.renderAtlasMatrixLayer();
+      });
+      sortSeg.appendChild(b);
+    }
+    dirTop.append(dirFilterInput, sortSeg);
+
+    const q = this.matrixFilter.trim().toLowerCase();
+    const rows = data.containers
+      .filter((c) => !q || c.name.toLowerCase().includes(q))
+      .sort((a, b) => {
+        if (this.matrixSort === 'cohesion') return a.cohesionPct - b.cohesionPct || (b.leakIn + b.leakOut) - (a.leakIn + a.leakOut);
+        if (this.matrixSort === 'units') return b.unitCount - a.unitCount;
+        if (this.matrixSort === 'fk') return b.externalFkCount - a.externalFkCount || b.leakIn - a.leakIn;
+        return (b.leakIn + b.leakOut) - (a.leakIn + a.leakOut) || b.unitCount - a.unitCount;
+      });
+
+    const list = h('div', { class: 'dir-list', role: 'list', 'aria-label': 'Container boundary health list' });
+    for (const c of rows.slice(0, 150)) {
+      const rowBtn = h('button', {
+        type: 'button',
+        class: 'dir-row',
+        role: 'listitem',
+        'data-container-name': c.name
+      });
+      const cohCls = c.cohesionPct < 25 ? 'coh-low' : c.cohesionPct < 55 ? 'coh-mid' : 'coh-ok';
+      const rightMeta = data.hasDatabaseTables && c.externalFkCount > 0
+        ? `${c.leakIn}← ${c.leakOut}→ · ${c.externalFkCount} FK`
+        : `${c.leakIn}← ${c.leakOut}→`;
+      rowBtn.append(
+        h('span', { class: 'dir-name' }, c.name),
+        h('span', { class: 'dir-units' }, `${c.unitCount}u`),
+        h('span', { class: `dir-coh ${cohCls}` }, `${c.cohesionPct}%`),
+        h('span', { class: 'dir-leaks' }, rightMeta)
+      );
+      rowBtn.addEventListener('click', () => void this.drillIntoContainer(c.name));
+      list.appendChild(rowBtn);
+    }
+    if (rows.length > 150) {
+      list.appendChild(h('div', { class: 'hp-empty' }, `Showing 150 of ${rows.length} — filter above to jump to any container.`));
+    }
+
+    dirPanel.append(dirTop, list);
+    grid.append(dsmPanel, dirPanel);
+    this.atlasLayerEl.replaceChildren(summary, grid);
   }
 
   private slicePositionKey(slice: ArchSliceV1): string {

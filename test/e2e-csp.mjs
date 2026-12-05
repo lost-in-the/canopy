@@ -454,8 +454,20 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       const timelineHitCount = sr.querySelectorAll('.node-g.ov-timeline').length;
 
       map.clearOverlays();
-      const overlayBarHiddenAfterClear = sr.querySelector('.overlay-bar')?.classList.contains('hidden') ?? false;
-      return { diffFocusCards, blastFocusCount, blastD1Count, flowCurCount, timelineHitCount, overlayBarHiddenAfterClear };
+      // In Diff mode, overlay bar shows live Diff Scorecard + Blink As-Is toggle
+      const blinkBtn = sr.querySelector('[data-action="blink-asis"]');
+      blinkBtn?.click();
+      const blinkActive = sr.querySelector('svg.scene')?.classList.contains('blink-asis') ?? false;
+      blinkBtn?.click();
+
+      // Overview Matrix & Boundaries toggle (pure SVG DSM + all-containers list, 0 CSP violations)
+      await map.loadOverview();
+      await map.setOverviewMatrixMode(true);
+      const dsmVisible = !(sr.querySelector('.atlas-layer')?.classList.contains('hidden') ?? true);
+      const dsmRowCount = sr.querySelectorAll('.dir-row').length;
+      await map.setOverviewMatrixMode(false);
+
+      return { diffFocusCards, blastFocusCount, blastD1Count, flowCurCount, timelineHitCount, blinkActive, dsmVisible, dsmRowCount };
     });
 
     // Save a dedicated v1.2 editor screenshot when requested, then restore Flow shot if requested
@@ -560,7 +572,9 @@ try {
     strictTT.overlayCheck.blastD1Count === 1 &&
     strictTT.overlayCheck.flowCurCount === 1 &&
     strictTT.overlayCheck.timelineHitCount === 2 &&
-    strictTT.overlayCheck.overlayBarHiddenAfterClear &&
+    strictTT.overlayCheck.blinkActive &&
+    strictTT.overlayCheck.dsmVisible &&
+    strictTT.overlayCheck.dsmRowCount >= 10 &&
     blockedRes.result.overview.engine === 'grid-fallback' &&
     onlyWorkerViolations;
 

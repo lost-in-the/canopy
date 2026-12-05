@@ -91,7 +91,8 @@ self.onmessage = (ev: MessageEvent) => {
           maxNodes: payload.maxNodes,
           maxEdges: payload.maxEdges,
           includeRemoved: payload.includeRemoved,
-          diffFocus: payload.diffFocus
+          diffFocus: payload.diffFocus,
+          plumbingFold: payload.plumbingFold
         });
         self.postMessage({ reqId, ok: true, result: { slice, notes: diffNotes } });
         break;
@@ -107,9 +108,21 @@ self.onmessage = (ev: MessageEvent) => {
           nodeBudget: payload.nodeBudget,
           edgeBudget: payload.edgeBudget,
           hubThreshold: payload.hubThreshold,
-          includeRemoved: payload.includeRemoved
+          includeRemoved: payload.includeRemoved,
+          plumbingFold: payload.plumbingFold
         });
         self.postMessage({ reqId, ok: true, result: { slice, notes: diffNotes } });
+        break;
+      }
+
+      case 'overview-matrix': {
+        const idx = ensureIndex();
+        const matrix = idx.computeOverviewMatrix({
+          groupingMode: payload.groupingMode as GroupingMode,
+          maxMatrix: payload.maxMatrix,
+          includeRemoved: payload.includeRemoved
+        });
+        self.postMessage({ reqId, ok: true, result: matrix });
         break;
       }
 
