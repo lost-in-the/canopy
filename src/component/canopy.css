@@ -298,6 +298,8 @@
   gap: 8px;
 }
 .notice-bar.error { border-color: var(--c-risk); color: var(--c-risk); }
+.notice-bar.layer-hidden,
+.stats-pill.layer-hidden { display: none; }
 
 svg.scene {
   width: 100%;
@@ -372,9 +374,14 @@ svg.scene.panning { cursor: grabbing; }
   fill: var(--c-bright) !important;
 }
 
-/* Suppress repetitive low-signal labels (e.g. code_reference) at rest; reveal on hover/pin/overlay */
-.edge-lbl-g.low-signal:not(.highlighted):not(.ov-flow):not(.ov-blast):not(.status-proposed):not(.status-removed) {
+/* Suppress repetitive low-signal labels (e.g. code_reference) at rest and in Blast; reveal on hover/pin/flow/diff */
+.edge-lbl-g.low-signal:not(.highlighted):not(.ov-flow):not(.status-proposed):not(.status-removed),
+.scene.has-overlay .edge-lbl-g.low-signal:not(.highlighted):not(.ov-flow) {
   opacity: 0;
+  pointer-events: none;
+}
+.scene.has-overlay .edge-lbl-g.ov-dimmed {
+  opacity: 0.1;
   pointer-events: none;
 }
 
@@ -759,9 +766,8 @@ svg.scene.panning { cursor: grabbing; }
   border-radius: 5px;
   background: var(--c-panel);
   border: 1px solid var(--c-rule);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  line-height: 1.35;
+  white-space: normal;
 }
 .dir-controls {
   display: flex;

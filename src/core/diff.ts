@@ -680,6 +680,13 @@ export function computeDiffScorecard(
     const revAdj = new Map<string, string[]>();
     for (const e of g.edges) {
       if (e.status === 'removed' || e.async) continue;
+      if (
+        e.via === 'inheritance' ||
+        e.via === 'route_dispatch' ||
+        e.via === 'view_render' ||
+        e.via === 'table' ||
+        e.via === 'drawn_in'
+      ) continue;
       if (!liveNodes.has(e.source) || !liveNodes.has(e.target)) continue;
       let list = revAdj.get(e.target);
       if (!list) { list = []; revAdj.set(e.target, list); }

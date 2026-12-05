@@ -97,7 +97,7 @@ function enrichThicketGraph(graph) {
     diff = {
       schemaVersion: 'arch.diff.v1',
       baseGeneration: graph.generation,
-      title: 'Extract async HelpDeskEventBus in HelpDesk',
+      title: 'Extract HelpDeskEventBus',
       author: { type: 'human', name: 'architect' },
       operations: [
         {

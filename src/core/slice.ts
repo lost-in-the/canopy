@@ -254,11 +254,25 @@ export class GraphIndex {
     let degIn = 0;
     let degOut = 0;
     for (const e of this.inEdges.get(id) ?? []) {
-      if (e.status === 'removed' || e.via === 'inheritance' || e.via === 'route_dispatch' || e.via === 'view_render' || e.via === 'table' || e.via === 'include') continue;
+      if (
+        e.status === 'removed' ||
+        e.via === 'inheritance' ||
+        e.via === 'route_dispatch' ||
+        e.via === 'view_render' ||
+        e.via === 'table' ||
+        e.via === 'drawn_in'
+      ) continue;
       degIn++;
     }
     for (const e of this.outEdges.get(id) ?? []) {
-      if (e.status === 'removed' || e.via === 'inheritance' || e.via === 'route_dispatch' || e.via === 'view_render' || e.via === 'table' || e.via === 'include') continue;
+      if (
+        e.status === 'removed' ||
+        e.via === 'inheritance' ||
+        e.via === 'route_dispatch' ||
+        e.via === 'view_render' ||
+        e.via === 'table' ||
+        e.via === 'drawn_in'
+      ) continue;
       degOut++;
     }
     return { degIn, degOut };
@@ -1127,6 +1141,9 @@ export class GraphIndex {
 
     for (const e of this.graph.edges) {
       if (!includeRemoved && e.status === 'removed') continue;
+      // Exclude pure framework-boilerplate structural links (e.g. ApplicationRecord inheritance,
+      // config/routes.rb drawn_in) so the coupling matrix highlights real domain-to-domain leaks.
+      if (e.via === 'inheritance' || e.via === 'drawn_in') continue;
       const sc = containerOfNode.get(e.source);
       const tc = containerOfNode.get(e.target);
       if (!sc || !tc) continue;

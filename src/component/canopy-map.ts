@@ -1931,14 +1931,14 @@ export class CanopyMapElement extends HTMLElement {
       const se = sliceEdgeMap.get(pe.id);
       if (!se || pe.points.length < 2) continue;
 
+      const statusCls = se.status && se.status !== 'existing' ? ` status-${se.status}` : '';
       const g = svgEl('g', {
-        class: 'edge-g',
+        class: `edge-g${statusCls}`,
         'data-edge-id': se.id,
         'data-source': se.source,
         'data-target': se.target
       });
       const d = pe.points.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
-      const statusCls = se.status && se.status !== 'existing' ? ` status-${se.status}` : '';
       const marker = se.status === 'proposed'
         ? 'url(#canopy-arrow-add)'
         : se.status === 'removed'
@@ -2108,7 +2108,7 @@ export class CanopyMapElement extends HTMLElement {
 
       if (e.label) {
         const lbl = truncateText(e.condition ? `${e.label} [${e.condition}]` : e.label, 24);
-        const lw = Math.min(144, lbl.length * 5.6 + 12);
+        const lw = Math.min(136, lbl.length * 5.4 + 12);
         const lg = svgEl('g', {
           class: `edge-lbl-g${isSkipped ? ' flow-skipped' : (!isActive && !isVisited ? ' dimmed' : '')}`
         });
@@ -2558,6 +2558,7 @@ export class CanopyMapElement extends HTMLElement {
         ? resolvedFlow.drawnSteps[this.flowOverlayStepIdx]!
         : null;
     const hasOverlay = Boolean(resolvedBlast || resolvedFlow || resolvedTimeline);
+    this.svgScene.classList.toggle('has-overlay', hasOverlay);
 
     // In Diff mode, gently de-emphasize unchanged context so proposed/removed changes stand out immediately
     const diffActiveNodeIds = new Set<string>();
@@ -2627,9 +2628,10 @@ export class CanopyMapElement extends HTMLElement {
       }
 
       const active = Boolean(hasAnyFocus && isConn);
-      const ovFlowEdge = Boolean(eid && resolvedFlow?.drawnEdgeIds.has(eid));
-      const ovFlowCurEdge = Boolean(eid && activeFlowStep && activeFlowStep.edgeId === eid);
-      const ovBlastEdge = Boolean(eid && resolvedBlast?.activeEdgeIds.has(eid));
+      const isRemovedEdge = g.classList.contains('status-removed');
+      const ovFlowEdge = Boolean(eid && !isRemovedEdge && resolvedFlow?.drawnEdgeIds.has(eid));
+      const ovFlowCurEdge = Boolean(eid && !isRemovedEdge && activeFlowStep && activeFlowStep.edgeId === eid);
+      const ovBlastEdge = Boolean(eid && !isRemovedEdge && resolvedBlast?.activeEdgeIds.has(eid));
       const ovTimelineEdge = Boolean(
         resolvedTimeline &&
           g.dataset.source &&
@@ -2687,8 +2689,9 @@ export class CanopyMapElement extends HTMLElement {
       }
 
       const active = Boolean(hasAnyFocus && isConn);
-      const ovFlowLbl = Boolean(eid && resolvedFlow?.drawnEdgeIds.has(eid));
-      const ovBlastLbl = Boolean(eid && resolvedBlast?.activeEdgeIds.has(eid));
+      const isRemovedLbl = lg.classList.contains('status-removed');
+      const ovFlowLbl = Boolean(eid && !isRemovedLbl && resolvedFlow?.drawnEdgeIds.has(eid));
+      const ovBlastLbl = Boolean(eid && !isRemovedLbl && resolvedBlast?.activeEdgeIds.has(eid));
       const ovTimelineLbl = Boolean(
         resolvedTimeline &&
           lg.dataset.source &&
@@ -3775,7 +3778,7 @@ export class CanopyMapElement extends HTMLElement {
       const sc: DiffScorecard = computeDiffScorecard(this.baseGraph, this.activeDiff, this.appliedGraph);
       const fmtDelta = (n: number) => (n > 0 ? `+${n}` : String(n));
       left.append(
-        h('span', { class: 'ov-pill kind-diff' }, truncateText(this.activeDiff.title || 'Proposal', 34)),
+        h('span', { class: 'ov-pill kind-diff' }, 'Diff impact'),
         h('span', { class: `ov-metric ${sc.syncDelta < 0 ? 'm-good' : sc.syncDelta > 0 ? 'm-warn' : ''}` }, `Sync ${fmtDelta(sc.syncDelta)}`),
         h('span', { class: `ov-metric ${sc.asyncDelta > 0 ? 'm-good' : ''}` }, `Async ${fmtDelta(sc.asyncDelta)}`)
       );
@@ -3835,6 +3838,8 @@ export class CanopyMapElement extends HTMLElement {
     const hideSvg = showPlate || showMatrix;
     this.svgScene.classList.toggle('hidden', hideSvg);
     this.zoomHudEl.classList.toggle('hidden', hideSvg);
+    this.noticeEl.classList.toggle('layer-hidden', hideSvg);
+    this.statsEl.classList.toggle('layer-hidden', hideSvg);
     this.renderOverlayBar();
 
     if (showPlate) this.renderHubPlateLayer();
@@ -3937,7 +3942,7 @@ export class CanopyMapElement extends HTMLElement {
     const sizeH = margin + board + 10;
 
     const dsmSvg = svgEl('svg', { class: 'dsm-svg', viewBox: `0 0 ${sizeW} ${sizeH}`, role: 'img', 'aria-label': 'Container coupling matrix' });
-    const readout = h('div', { class: 'dsm-readout' }, 'Hover a cell or label to inspect coupling; click to drill into a container.');
+    const readout = h('div', { class: 'dsm-readout' }, 'Hover a cell to inspect · click to drill in');
 
     const hlRow = svgEl('rect', { x: margin, y: margin, width: board, height: cell, class: 'dsm-hl hidden' });
     const hlCol = svgEl('rect', { x: margin, y: margin, width: cell, height: board, class: 'dsm-hl hidden' });
@@ -4260,10 +4265,15 @@ export class CanopyMapElement extends HTMLElement {
     const fullScale = Math.min(1.15, (vw - padX * 2) / this.sceneBounds.width, availH / this.sceneBounds.height);
 
     // Enforce readable zoom floor centered on focus/diff/overlay on dense scenes,
-    // while keeping small focused slices (<= 14 cards) whole whenever fullScale >= 0.62
+    // while keeping small focused slices (<= 14 cards) and balanced 2-wing neighborhoods (<= 28 cards) whole
     const allowShrink = opts?.allowShrink ?? true;
     const nodeCount = this.currentSlice?.nodes.length ?? 0;
-    const shrinkFloor = nodeCount <= 14 ? 0.62 : CanopyMapElement.READABLE_ZOOM;
+    const isNeighborhood = this.currentSlice?.viewKind === 'neighborhood';
+    const shrinkFloor = isNeighborhood && nodeCount <= 28
+      ? 0.52
+      : nodeCount <= 14
+        ? 0.62
+        : CanopyMapElement.READABLE_ZOOM;
     if (!allowShrink && fullScale < shrinkFloor && opts?.focusNodeIds && opts.focusNodeIds.length > 0) {
       this.focusNodesInViewport(opts.focusNodeIds);
       return;
