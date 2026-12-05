@@ -1,0 +1,407 @@
+// Canopy v1.1 Canonical Data Contracts (four strictly separated schemas)
+
+export type EvidenceKind = 'static' | 'inferred' | 'runtime' | 'declared';
+export type GroupingMode = 'domainCluster' | 'package' | 'namespace';
+export type NodeStatus = 'existing' | 'proposed' | 'modified' | 'removed';
+export type SliceViewKind = 'overview' | 'container' | 'neighborhood' | 'path' | 'flow' | 'sequence' | 'state';
+
+export interface NodeMemberships {
+  domainCluster?: string | null;
+  package?: string | null;
+  namespace?: string | null;
+  environment?: string | null;
+}
+
+export interface ArchNode {
+  id: string;
+  identifier: string;
+  type: string;
+  label?: string;
+  layer?: string;
+  filePath?: string | null;
+  memberships?: NodeMemberships;
+  status?: NodeStatus;
+  badges?: string[];
+  metrics?: {
+    pagerank?: number;
+    changeFrequency?: number;
+    hub?: boolean;
+    cycle?: boolean;
+  };
+  details?: {
+    fields?: string[];
+    callbacks?: number;
+    summary?: string;
+    [key: string]: unknown;
+  };
+}
+
+export interface ArchEdge {
+  id: string;
+  source: string;
+  target: string;
+  via: string;
+  kind?: string;
+  async?: boolean;
+  evidence?: EvidenceKind;
+  status?: NodeStatus;
+  label?: string;
+}
+
+export interface FlowScenario {
+  id: string;
+  label: string;
+  conditions: Record<string, boolean | string>;
+}
+
+export interface FlowSpan {
+  id: string;
+  parentId: string | null;
+  order: number;
+  from: string;
+  to: string;
+  kind: 'call' | 'enqueue' | 'consume' | 'external';
+  label?: string;
+  boundary?: 'transaction' | 'process' | 'network';
+  triggerPhase?: string;
+  fragment?: 'seq' | 'par' | 'alt' | 'opt' | 'loop';
+  condition?: string;
+  branch?: string;
+  links?: string[];
+  repeat?: { kind: 'retry' | 'each'; max?: number };
+  scenarioIds?: string[];
+  startMs?: number;
+  durationMs?: number;
+  attributes?: Record<string, string | number | boolean>;
+  evidence: EvidenceKind;
+}
+
+export interface ArchFlow {
+  id: string;
+  title: string;
+  kind: 'scenario' | 'trace';
+  trigger?: string;
+  scenarios?: FlowScenario[];
+  spans: FlowSpan[];
+}
+
+export type StateFrom = string | string[] | { any: true };
+
+export interface StateTransition {
+  from: StateFrom;
+  to: string;
+  event: string;
+  guards?: string[];
+  sideEffects?: string[];
+}
+
+export interface ArchStateMachine {
+  id: string;
+  ownerId: string;
+  field: string;
+  initial?: string;
+  values: string[];
+  transitionsKnown?: boolean;
+  transitions: StateTransition[];
+}
+
+export interface ArchGraphV1 {
+  schemaVersion: 'arch.graph.v1';
+  generation: string;
+  preset: string;
+  meta?: {
+    title?: string;
+    source?: string;
+    generatedAt?: string;
+    totalUnits?: number;
+  };
+  nodes: ArchNode[];
+  edges: ArchEdge[];
+  flows?: ArchFlow[];
+  states?: ArchStateMachine[];
+}
+
+// ---------- arch.slice.v1 ----------
+
+export interface SliceNode {
+  id: string;
+  label: string;
+  identifier?: string;
+  type: string;
+  /** Semantic architectural kind (kept independent of `status` so Lanes/Canvas stay consistent). */
+  kind: string;
+  synthetic: boolean;
+  parentId?: string | null;
+  lane?: string;
+  unitCount?: number;
+  status?: NodeStatus;
+  badges?: string[];
+  hot?: boolean;
+  boundary?: {
+    omittedNodes: number;
+    omittedEdges: number;
+    cursor?: string;
+  };
+  details?: ArchNode['details'];
+}
+
+export interface SliceEdge {
+  id: string;
+  source: string;
+  target: string;
+  label?: string;
+  via?: string;
+  weight: number;
+  async: boolean;
+  synthetic: boolean;
+  seq?: number;
+  status?: NodeStatus;
+  evidence?: EvidenceKind;
+}
+
+export interface UnloadedStub {
+  id: string;
+  identifier?: string;
+  type?: string;
+  label: string;
+  reason: 'outside_slice' | 'budget_omitted' | 'unresolved';
+}
+
+export interface ArchSliceV1 {
+  schemaVersion: 'arch.slice.v1';
+  generation: string;
+  viewKind: SliceViewKind;
+  groupingMode: GroupingMode;
+  focusNodeId?: string | null;
+  scopeContainerId?: string | null;
+  nextCursor?: string | null;
+  nodes: SliceNode[];
+  edges: SliceEdge[];
+  unloadedStubs: UnloadedStub[];
+  truncation: {
+    truncated: boolean;
+    totalUnits: number;
+    totalEdges: number;
+    visibleNodes: number;
+    visibleEdges: number;
+    omittedNodes: number;
+    omittedEdges: number;
+    reason?: string;
+    searchBudgetExhausted?: boolean;
+  };
+}
+
+// ---------- arch.diff.v1 ----------
+
+export interface DiffAuthor {
+  type: 'human' | 'agent';
+  name?: string;
+}
+
+export type AllowedNodePatch = Partial<Pick<ArchNode, 'label' | 'layer' | 'badges'>>;
+
+export type DiffOperation =
+  | {
+      opId: string;
+      op: 'add_node';
+      node: Omit<ArchNode, 'status'>;
+      rationale?: string;
+    }
+  | {
+      opId: string;
+      op: 'update_node';
+      nodeId: string;
+      expect?: { identifier?: string; type?: string };
+      patch: AllowedNodePatch;
+      rationale?: string;
+    }
+  | {
+      opId: string;
+      op: 'remove_node';
+      nodeId: string;
+      cascade?: 'edges' | 'fail';
+      rationale?: string;
+    }
+  | {
+      opId: string;
+      op: 'move_node';
+      nodeId: string;
+      groupingMode: GroupingMode;
+      expect?: { parentGroup?: string | null };
+      newParentGroup: string;
+      rationale?: string;
+    }
+  | {
+      opId: string;
+      op: 'add_edge';
+      edge: Omit<ArchEdge, 'status'>;
+      rationale?: string;
+    }
+  | {
+      opId: string;
+      op: 'remove_edge';
+      edgeId: string;
+      expect?: { source?: string; target?: string };
+      rationale?: string;
+    }
+  | {
+      opId: string;
+      op: 'rewire_edge';
+      edgeId: string;
+      expect?: { source?: string; target?: string };
+      newSource?: string;
+      newTarget?: string;
+      newVia?: string;
+      newAsync?: boolean;
+      rationale?: string;
+    }
+  | {
+      opId: string;
+      op: 'split_node';
+      sourceId: string;
+      into: Array<Omit<ArchNode, 'status'>>;
+      edgeAssignment?: Record<string, { newSource?: string; newTarget?: string }>;
+      removeSource?: boolean;
+      rationale?: string;
+    }
+  | {
+      opId: string;
+      op: 'merge_nodes';
+      sourceIds: string[];
+      into: Omit<ArchNode, 'status'>;
+      rationale?: string;
+    }
+  | {
+      opId: string;
+      op: 'add_note';
+      targetId: string;
+      text: string;
+      opRef?: string;
+      rationale?: string;
+    };
+
+export interface ArchDiffV1 {
+  schemaVersion: 'arch.diff.v1';
+  baseGeneration: string;
+  title: string;
+  author: DiffAuthor;
+  createdAt?: string;
+  operations: DiffOperation[];
+}
+
+export interface DiffNote {
+  opId: string;
+  targetId: string;
+  text: string;
+  opRef?: string;
+}
+
+export interface OpApplyResult {
+  opId: string;
+  op: DiffOperation['op'];
+  status: 'applied' | 'conflict' | 'missing';
+  message?: string;
+}
+
+export interface ApplyDiffResult {
+  graph: ArchGraphV1;
+  notes: DiffNote[];
+  results: OpApplyResult[];
+  staleBase: boolean;
+  hasConflicts: boolean;
+}
+
+export interface OpVerifyResult {
+  opId: string;
+  op: DiffOperation['op'];
+  status: 'realized' | 'unrealized' | 'partial' | 'info';
+  detail: string;
+}
+
+export interface VerifyDiffResult {
+  baseGeneration: string;
+  newGeneration: string;
+  title: string;
+  allRealized: boolean;
+  summary: { realized: number; unrealized: number; partial: number; info: number };
+  results: OpVerifyResult[];
+}
+
+// ---------- arch.layout.v1 ----------
+
+export interface ArchLayoutV1 {
+  schemaVersion: 'arch.layout.v1';
+  generation: string;
+  view: string;
+  sliceHash: string;
+  groupingMode: GroupingMode;
+  positions: Record<string, { x: number; y: number; pinned?: boolean }>;
+}
+
+// ---------- Extensibility & Provider Contracts ----------
+
+export interface NodeKindStyle {
+  id: string;
+  label: string;
+  glyph: 'domain' | 'controller' | 'service' | 'model' | 'job' | 'external' | 'queue' | 'proposed' | 'tail';
+  accentToken: string;
+  dashed?: boolean;
+}
+
+export interface PresetDefinition {
+  id: string;
+  label: string;
+  kinds: Record<string, NodeKindStyle>;
+  defaultKind: string;
+}
+
+export interface PathResult {
+  status: 'found' | 'no_path' | 'budget_exhausted' | 'hub_excluded';
+  nodeIds: string[];
+  edgeIds: string[];
+  visitedCount: number;
+}
+
+export interface DataProvider {
+  loadOverview(opts: {
+    generation?: string;
+    groupingMode: GroupingMode;
+    maxGroups?: number;
+    maxEdges?: number;
+    signal?: AbortSignal;
+  }): Promise<ArchSliceV1>;
+  loadContainer(opts: {
+    generation: string;
+    groupingMode: GroupingMode;
+    containerName: string;
+    maxNodes?: number;
+    signal?: AbortSignal;
+  }): Promise<ArchSliceV1>;
+  loadNeighborhood(opts: {
+    generation: string;
+    nodeId: string;
+    depth?: number;
+    direction?: 'both' | 'in' | 'out';
+    signal?: AbortSignal;
+  }): Promise<ArchSliceV1>;
+  expandBoundary(opts: {
+    generation: string;
+    nodeId: string;
+    cursor: string;
+    pageSize?: number;
+    signal?: AbortSignal;
+  }): Promise<ArchSliceV1>;
+  search(opts: {
+    generation: string;
+    query: string;
+    limit?: number;
+    signal?: AbortSignal;
+  }): Promise<Array<{ id: string; identifier: string; type: string; group?: string | null }>>;
+  findPath(opts: {
+    generation: string;
+    fromId: string;
+    toId: string;
+    excludeHubs?: boolean;
+    signal?: AbortSignal;
+  }): Promise<PathResult>;
+}

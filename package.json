@@ -1,0 +1,59 @@
+{
+  "name": "@lost-in-the/canopy",
+  "version": "0.1.0-alpha.0",
+  "description": "Agent-friendly, strict-CSP architecture visualization system for large monoliths",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lost-in-the/canopy.git"
+  },
+  "homepage": "https://github.com/lost-in-the/canopy#readme",
+  "bugs": {
+    "url": "https://github.com/lost-in-the/canopy/issues"
+  },
+  "exports": {
+    ".": "./dist/canopy.esm.js",
+    "./core": "./dist/canopy-core.esm.js",
+    "./styles": "./dist/canopy.css",
+    "./workers/index": "./dist/canopy-index.worker.js",
+    "./workers/layout": "./dist/canopy-layout.worker.js"
+  },
+  "files": [
+    "dist/canopy.esm.js",
+    "dist/canopy-core.esm.js",
+    "dist/canopy.css",
+    "dist/canopy-index.worker.js",
+    "dist/canopy-layout.worker.js",
+    "README.md",
+    "docs/"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "demo": "node scripts/demo-server.mjs",
+    "index:self": "node scripts/index-ts.mjs --root src --out dist/canopy-self.graph.json",
+    "lint": "biome lint src scripts test && node scripts/lint-csp.mjs",
+    "lint:links": "python3 -I map/_tools/links.py .",
+    "lint:fix": "biome check --write src scripts test",
+    "test": "vitest run",
+    "test:browser": "TMPDIR=/tmp node test/e2e-csp.mjs",
+    "build:spike": "node spike/build-spike.mjs",
+    "test:spike": "TMPDIR=/tmp node spike/run-spike.mjs",
+    "audit:csp": "node spike/audit-elk-csp.mjs",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "elkjs": "^0.11.0"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.25.0",
+    "playwright-core": "^1.52.0",
+    "typescript": "^5.8.0",
+    "vitest": "^3.1.0"
+  }
+}

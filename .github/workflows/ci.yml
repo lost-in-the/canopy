@@ -1,0 +1,38 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint, CSP/Trusted-Types static check, and ICM map links
+        run: npm run lint && npx biome lint demo && npm run lint:links
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build production bundles
+        run: npm run build
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Install Chromium for strict-CSP E2E
+        run: npx playwright-core install chromium --with-deps
+
+      - name: Strict-CSP + Trusted Types Chromium E2E
+        run: npm run test:browser

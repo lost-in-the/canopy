@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Canopy — Interactive Architecture Explorer</title>
+  <link rel="stylesheet" href="/demo/demo.css">
+</head>
+<body>
+  <header class="demo-bar" aria-label="Demo controls">
+    <div class="demo-brand">
+      <span class="demo-mark" aria-hidden="true"></span>
+      <strong>Canopy</strong>
+      <span class="demo-ver">v1.2</span>
+    </div>
+
+    <div class="demo-group" role="group" aria-label="Dataset">
+      <button type="button" class="demo-btn" data-dataset="thicket" aria-pressed="true">Thicket Rails 8</button>
+      <button type="button" class="demo-btn" data-dataset="monolith" aria-pressed="false">Synthetic 10k</button>
+      <button type="button" class="demo-btn" data-dataset="self" aria-pressed="false">Self-Index</button>
+      <button type="button" class="demo-btn" data-dataset="small" aria-pressed="false">Small (120)</button>
+    </div>
+
+    <div class="demo-group" id="quick-jumps" role="group" aria-label="Quick jumps">
+      <button type="button" class="demo-btn" data-jump="overview">Overview</button>
+      <button type="button" class="demo-btn" data-jump="diff">Entity052 (diff)</button>
+      <button type="button" class="demo-btn" data-jump="entity-hub">Entity001 Bus</button>
+      <button type="button" class="demo-btn" data-jump="hub">AppRecord Hub</button>
+    </div>
+
+    <div class="demo-spacer"></div>
+
+    <div class="demo-group" role="group" aria-label="Appearance">
+      <button type="button" class="demo-btn" id="btn-theme" aria-pressed="false">Light</button>
+      <button type="button" class="demo-btn" id="btn-cvd" aria-pressed="false">CVD Safe</button>
+    </div>
+
+    <div class="csp-pill" id="csp-pill" title="Strict WoodsMap CSP + Trusted Types monitor">
+      <span class="csp-dot" aria-hidden="true"></span>
+      <span id="csp-text">CSP + TT: 0 violations</span>
+    </div>
+  </header>
+
+  <main class="demo-stage">
+    <canopy-map
+      id="canopy"
+      stylesheet-src="/assets/canopy.css"
+      index-worker-src="/assets/canopy-index.worker.js"
+      layout-worker-src="/assets/canopy-layout.worker.js"
+      preset="rails-woods"
+    ></canopy-map>
+  </main>
+
+  <script type="module" src="/demo/demo.js"></script>
+</body>
+</html>

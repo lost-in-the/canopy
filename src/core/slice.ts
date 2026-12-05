@@ -1,0 +1,861 @@
+import {
+  compareCodePoints,
+  syntheticBundleId,
+  syntheticGroupId,
+  syntheticHubBucketId,
+  syntheticTailId
+} from './ids.ts';
+import type {
+  ArchEdge,
+  ArchGraphV1,
+  ArchNode,
+  ArchSliceV1,
+  GroupingMode,
+  PathResult,
+  SliceEdge,
+  SliceNode,
+  UnloadedStub
+} from './types.ts';
+
+const DEFAULT_HUB_THRESHOLD = 40;
+const UNASSIGNED_GROUP = '(unassigned)';
+
+export interface OverviewOptions {
+  groupingMode?: GroupingMode;
+  maxGroups?: number;
+  maxEdges?: number;
+  includeRemoved?: boolean;
+}
+
+export interface ContainerOptions {
+  groupingMode?: GroupingMode;
+  containerName: string;
+  maxNodes?: number;
+  maxEdges?: number;
+  includeRemoved?: boolean;
+}
+
+export interface NeighborhoodOptions {
+  nodeId: string;
+  groupingMode?: GroupingMode;
+  depth?: number;
+  direction?: 'both' | 'in' | 'out';
+  nodeBudget?: number;
+  edgeBudget?: number;
+  hubThreshold?: number;
+  includeRemoved?: boolean;
+}
+
+function encodeHubCursor(hubId: string, dir: 'in' | 'out', via: string, mode: GroupingMode, group: string, offset: number): string {
+  return [
+    'hub',
+    encodeURIComponent(hubId),
+    dir,
+    encodeURIComponent(via),
+    mode,
+    encodeURIComponent(group),
+    String(offset)
+  ].join(':');
+}
+
+function decodeHubCursor(cursor: string): {
+  hubId: string;
+  dir: 'in' | 'out';
+  via: string;
+  mode: GroupingMode;
+  group: string;
+  offset: number;
+} | null {
+  const parts = cursor.split(':');
+  if (parts.length !== 7 || parts[0] !== 'hub') return null;
+  const dir = parts[2];
+  if (dir !== 'in' && dir !== 'out') return null;
+  return {
+    hubId: decodeURIComponent(parts[1]!),
+    dir,
+    via: decodeURIComponent(parts[3]!),
+    mode: (parts[4] as GroupingMode) || 'package',
+    group: decodeURIComponent(parts[5]!),
+    offset: Math.max(0, Number(parts[6]) || 0)
+  };
+}
+
+export function encodeContainerCursor(mode: GroupingMode, containerName: string): string {
+  return `container:${mode}:${encodeURIComponent(containerName)}`;
+}
+
+export function decodeContainerCursor(cursor: string): { mode: GroupingMode; containerName: string } | null {
+  if (!cursor.startsWith('container:')) return null;
+  const parts = cursor.split(':');
+  if (parts.length !== 3) return null;
+  return {
+    mode: (parts[1] as GroupingMode) || 'domainCluster',
+    containerName: decodeURIComponent(parts[2]!)
+  };
+}
+
+/**
+ * Pure, DOM-free in-memory graph index engineered for 10,000+ unit monoliths.
+ * Uses deterministic code-point sorting (never locale-dependent) and safe URI-encoded cursors.
+ */
+export class GraphIndex {
+  readonly graph: ArchGraphV1;
+  private nodeById = new Map<string, ArchNode>();
+  private outEdges = new Map<string, ArchEdge[]>();
+  private inEdges = new Map<string, ArchEdge[]>();
+
+  constructor(graph: ArchGraphV1) {
+    this.graph = graph;
+    for (const n of graph.nodes) {
+      this.nodeById.set(n.id, n);
+    }
+    for (const e of graph.edges) {
+      let o = this.outEdges.get(e.source);
+      if (!o) { o = []; this.outEdges.set(e.source, o); }
+      o.push(e);
+
+      let inc = this.inEdges.get(e.target);
+      if (!inc) { inc = []; this.inEdges.set(e.target, inc); }
+      inc.push(e);
+    }
+  }
+
+  getNode(id: string): ArchNode | undefined {
+    return this.nodeById.get(id);
+  }
+
+  /** Live degree (ignores removed edges). */
+  degree(id: string): number {
+    let count = 0;
+    for (const e of this.inEdges.get(id) ?? []) if (e.status !== 'removed') count++;
+    for (const e of this.outEdges.get(id) ?? []) if (e.status !== 'removed') count++;
+    return count;
+  }
+
+  private groupOf(node: ArchNode, mode: GroupingMode): string {
+    return node.memberships?.[mode] || UNASSIGNED_GROUP;
+  }
+
+  sliceOverview(opts: OverviewOptions = {}): ArchSliceV1 {
+    const mode: GroupingMode = opts.groupingMode ?? 'domainCluster';
+    const maxGroups = opts.maxGroups ?? 14;
+    const maxEdges = opts.maxEdges ?? 18;
+    const includeRemoved = opts.includeRemoved ?? true;
+
+    const activeNodes = this.graph.nodes.filter((n) => includeRemoved || n.status !== 'removed');
+    const groups = new Map<string, ArchNode[]>();
+    for (const n of activeNodes) {
+      const g = this.groupOf(n, mode);
+      let list = groups.get(g);
+      if (!list) { list = []; groups.set(g, list); }
+      list.push(n);
+    }
+
+    const ranked = [...groups.entries()].sort((a, b) => {
+      if (a[0] === UNASSIGNED_GROUP) return 1;
+      if (b[0] === UNASSIGNED_GROUP) return -1;
+      return b[1].length - a[1].length || compareCodePoints(a[0], b[0]);
+    });
+
+    const visibleGroups = ranked.slice(0, maxGroups);
+    const foldedGroups = ranked.slice(maxGroups);
+
+    const groupNodeIdOfUnit = new Map<string, string>();
+    const nodes: SliceNode[] = [];
+
+    for (const [name, list] of visibleGroups) {
+      const gid = syntheticGroupId(mode, name);
+      for (const u of list) groupNodeIdOfUnit.set(u.id, gid);
+      const proposedCount = list.filter((u) => u.status === 'proposed').length;
+      const allProposed = proposedCount === list.length && list.length > 0;
+      const hasChanges = proposedCount > 0 || list.some((u) => u.status === 'modified' || u.status === 'removed');
+      const hot = list.some((u) => u.metrics?.hub);
+
+      nodes.push({
+        id: gid,
+        label: name,
+        type: name === UNASSIGNED_GROUP ? 'unassigned' : 'domain',
+        // Keep `kind` architectural & distinct from `status`
+        kind: name === UNASSIGNED_GROUP ? 'tail' : 'domain',
+        synthetic: true,
+        unitCount: list.length,
+        status: allProposed ? 'proposed' : hasChanges ? 'modified' : 'existing',
+        badges: proposedCount > 0 && !allProposed ? [`+${proposedCount} proposed · drill ↵`] : undefined,
+        hot,
+        boundary: {
+          omittedNodes: list.length,
+          omittedEdges: 0,
+          cursor: encodeContainerCursor(mode, name)
+        }
+      });
+    }
+
+    if (foldedGroups.length > 0) {
+      const tailId = syntheticTailId(mode);
+      let foldedUnitCount = 0;
+      for (const [, list] of foldedGroups) {
+        foldedUnitCount += list.length;
+        for (const u of list) groupNodeIdOfUnit.set(u.id, tailId);
+      }
+      nodes.push({
+        id: tailId,
+        label: `+${foldedGroups.length} folded`,
+        type: 'tail',
+        kind: 'tail',
+        synthetic: true,
+        unitCount: foldedUnitCount,
+        badges: ['use search (/) to inspect']
+      });
+    }
+
+    const bundleMap = new Map<string, { source: string; target: string; weight: number; asyncCount: number; statuses: Set<string> }>();
+    let crossEdgesTotal = 0;
+
+    for (const e of this.graph.edges) {
+      if (!includeRemoved && e.status === 'removed') continue;
+      const sg = groupNodeIdOfUnit.get(e.source);
+      const tg = groupNodeIdOfUnit.get(e.target);
+      if (!sg || !tg || sg === tg) continue;
+      if (sg.startsWith('syn:tail:') || tg.startsWith('syn:tail:')) continue;
+      crossEdgesTotal++;
+
+      const key = `${sg}\0${tg}`;
+      let b = bundleMap.get(key);
+      if (!b) {
+        b = { source: sg, target: tg, weight: 0, asyncCount: 0, statuses: new Set() };
+        bundleMap.set(key, b);
+      }
+      b.weight++;
+      if (e.async) b.asyncCount++;
+      b.statuses.add(e.status ?? 'existing');
+    }
+
+    const allBundles = [...bundleMap.values()].sort(
+      (a, b) => b.weight - a.weight || compareCodePoints(a.source, b.source) || compareCodePoints(a.target, b.target)
+    );
+    const retainedBundles = allBundles.slice(0, maxEdges);
+    const omittedBundleCount = Math.max(0, allBundles.length - retainedBundles.length);
+
+    const edges: SliceEdge[] = retainedBundles.map((b) => {
+      const onlyProposed = b.statuses.size === 1 && b.statuses.has('proposed');
+      const onlyRemoved = b.statuses.size === 1 && b.statuses.has('removed');
+      const isAsync = b.asyncCount > b.weight / 2;
+      return {
+        id: syntheticBundleId(b.source, b.target),
+        source: b.source,
+        target: b.target,
+        label: isAsync ? `${b.weight} async` : `${b.weight} ${b.weight === 1 ? 'call' : 'calls'}`,
+        weight: b.weight,
+        async: isAsync,
+        synthetic: true,
+        status: onlyProposed ? 'proposed' : onlyRemoved ? 'removed' : 'existing'
+      };
+    });
+
+    return {
+      schemaVersion: 'arch.slice.v1',
+      generation: this.graph.generation,
+      viewKind: 'overview',
+      groupingMode: mode,
+      nodes,
+      edges,
+      unloadedStubs: [],
+      truncation: {
+        truncated: foldedGroups.length > 0 || omittedBundleCount > 0,
+        totalUnits: activeNodes.length,
+        totalEdges: crossEdgesTotal,
+        visibleNodes: nodes.length,
+        visibleEdges: edges.length,
+        omittedNodes: Math.max(0, activeNodes.length - nodes.length),
+        omittedEdges: omittedBundleCount,
+        reason: omittedBundleCount > 0 ? `Showing top ${maxEdges} of ${allBundles.length} cross-group edge bundles` : undefined
+      }
+    };
+  }
+
+  sliceContainer(opts: ContainerOptions): ArchSliceV1 {
+    const mode: GroupingMode = opts.groupingMode ?? 'domainCluster';
+    const maxNodes = opts.maxNodes ?? 24;
+    const maxEdges = opts.maxEdges ?? 48;
+    const includeRemoved = opts.includeRemoved ?? true;
+
+    // Retain container units incident to proposed/removed edges so diff proposals never appear orphaned
+    const diffTouched = new Set<string>();
+    for (const e of this.graph.edges) {
+      if (!includeRemoved && e.status === 'removed') continue;
+      if (e.status === 'proposed' || e.status === 'modified' || e.status === 'removed') {
+        diffTouched.add(e.source);
+        diffTouched.add(e.target);
+      }
+    }
+
+    const statusPriority = (n: ArchNode) =>
+      n.status === 'proposed'
+        ? 0
+        : n.status === 'modified'
+          ? 1
+          : n.status === 'removed'
+            ? 2
+            : diffTouched.has(n.id)
+              ? 3
+              : 4;
+
+    const members = this.graph.nodes
+      .filter((n) => (includeRemoved || n.status !== 'removed') && this.groupOf(n, mode) === opts.containerName)
+      .sort(
+        (a, b) =>
+          statusPriority(a) - statusPriority(b) ||
+          this.degree(b.id) - this.degree(a.id) ||
+          compareCodePoints(a.identifier, b.identifier)
+      );
+
+    const retained = members.slice(0, maxNodes);
+    const omittedMembers = members.length - retained.length;
+    const retainedSet = new Set(retained.map((n) => n.id));
+
+    const nodes: SliceNode[] = retained.map((n) => ({
+      id: n.id,
+      identifier: n.identifier,
+      label: n.label ?? n.identifier.split('::').pop() ?? n.identifier,
+      type: n.type,
+      kind: n.type,
+      lane: n.layer,
+      synthetic: false,
+      status: n.status ?? 'existing',
+      badges: n.badges,
+      hot: Boolean(n.metrics?.hub || this.degree(n.id) >= DEFAULT_HUB_THRESHOLD),
+      details: n.details
+    }));
+
+    const edges: SliceEdge[] = [];
+    const extProxies = new Map<string, { id: string; label: string; count: number; hasDiff: boolean }>();
+    const extBundles = new Map<string, { source: string; target: string; weight: number; asyncCount: number }>();
+    const extDiffEdges: SliceEdge[] = [];
+    let omittedEdges = 0;
+
+    // Sort internal & external edges so proposed/removed diff edges are NEVER evicted by edge budgets
+    const edgeStatusPrio = (st?: string) => (st === 'proposed' ? 0 : st === 'removed' ? 1 : st === 'modified' ? 2 : 3);
+    const orderedEdges = [...this.graph.edges].sort(
+      (a, b) => edgeStatusPrio(a.status) - edgeStatusPrio(b.status) || compareCodePoints(a.id, b.id)
+    );
+
+    for (const e of orderedEdges) {
+      if (!includeRemoved && e.status === 'removed') continue;
+      const inSrc = retainedSet.has(e.source);
+      const inTgt = retainedSet.has(e.target);
+      if (!inSrc && !inTgt) continue;
+      const isDiffEdge = e.status === 'proposed' || e.status === 'removed' || e.status === 'modified';
+
+      if (inSrc && inTgt) {
+        if (edges.length < maxEdges || isDiffEdge) {
+          edges.push({
+            id: e.id,
+            source: e.source,
+            target: e.target,
+            label: e.label ?? e.via,
+            via: e.via,
+            weight: 1,
+            async: Boolean(e.async),
+            synthetic: false,
+            status: e.status ?? 'existing',
+            evidence: e.evidence
+          });
+        } else {
+          omittedEdges++;
+        }
+      } else {
+        const extUnit = this.nodeById.get(inSrc ? e.target : e.source);
+        if (!extUnit) continue;
+        const extGroup = this.groupOf(extUnit, mode);
+        if (extGroup === opts.containerName) {
+          omittedEdges++;
+          continue;
+        }
+        const proxyId = syntheticGroupId(mode, extGroup);
+        let proxy = extProxies.get(proxyId);
+        if (!proxy) {
+          proxy = { id: proxyId, label: extGroup, count: 0, hasDiff: false };
+          extProxies.set(proxyId, proxy);
+        }
+        proxy.count++;
+        if (isDiffEdge) proxy.hasDiff = true;
+
+        const bSrc = inSrc ? e.source : proxyId;
+        const bTgt = inSrc ? proxyId : e.target;
+        if (isDiffEdge) {
+          extDiffEdges.push({
+            id: e.id,
+            source: bSrc,
+            target: bTgt,
+            label: e.label ?? e.via,
+            via: e.via,
+            weight: 1,
+            async: Boolean(e.async),
+            synthetic: false,
+            status: e.status ?? 'existing',
+            evidence: e.evidence
+          });
+        } else {
+          const bKey = `${bSrc}\0${bTgt}`;
+          let b = extBundles.get(bKey);
+          if (!b) { b = { source: bSrc, target: bTgt, weight: 0, asyncCount: 0 }; extBundles.set(bKey, b); }
+          b.weight++;
+          if (e.async) b.asyncCount++;
+        }
+      }
+    }
+
+    const topProxies = [...extProxies.values()]
+      .sort((a, b) => Number(b.hasDiff) - Number(a.hasDiff) || b.count - a.count || compareCodePoints(a.label, b.label))
+      .slice(0, 6);
+    const proxySet = new Set(topProxies.map((p) => p.id));
+    for (const p of topProxies) {
+      nodes.push({
+        id: p.id,
+        label: p.label,
+        type: 'external',
+        kind: 'external',
+        synthetic: true,
+        badges: [`${p.count} cross-links`],
+        boundary: { omittedNodes: p.count, omittedEdges: p.count, cursor: encodeContainerCursor(mode, p.label) }
+      });
+    }
+
+    for (const de of extDiffEdges) {
+      const touchesValidProxy = (retainedSet.has(de.source) && proxySet.has(de.target)) || (proxySet.has(de.source) && retainedSet.has(de.target));
+      if (touchesValidProxy) edges.push(de);
+    }
+
+    for (const b of [...extBundles.values()].sort((a, b) => b.weight - a.weight || compareCodePoints(a.source, b.source))) {
+      if (edges.length >= maxEdges + 12) { omittedEdges++; continue; }
+      const touchesValidProxy = (retainedSet.has(b.source) && proxySet.has(b.target)) || (proxySet.has(b.source) && retainedSet.has(b.target));
+      if (!touchesValidProxy) { omittedEdges++; continue; }
+      edges.push({
+        id: syntheticBundleId(b.source, b.target),
+        source: b.source,
+        target: b.target,
+        label: b.weight > 1 ? `${b.weight} links` : '1 link',
+        weight: b.weight,
+        async: b.asyncCount > b.weight / 2,
+        synthetic: true
+      });
+    }
+
+    return {
+      schemaVersion: 'arch.slice.v1',
+      generation: this.graph.generation,
+      viewKind: 'container',
+      groupingMode: mode,
+      scopeContainerId: syntheticGroupId(mode, opts.containerName),
+      nodes,
+      edges,
+      unloadedStubs: [],
+      truncation: {
+        truncated: omittedMembers > 0 || omittedEdges > 0,
+        totalUnits: members.length,
+        totalEdges: edges.length + omittedEdges,
+        visibleNodes: nodes.length,
+        visibleEdges: edges.length,
+        omittedNodes: omittedMembers,
+        omittedEdges,
+        reason: omittedMembers > 0 ? `Showing top ${retained.length} of ${members.length} units in ${opts.containerName}` : undefined
+      }
+    };
+  }
+
+  sliceNeighborhood(opts: NeighborhoodOptions): ArchSliceV1 {
+    const mode: GroupingMode = opts.groupingMode ?? 'package';
+    const direction = opts.direction ?? 'both';
+    const nodeBudget = opts.nodeBudget ?? 40;
+    const edgeBudget = opts.edgeBudget ?? 60;
+    const hubThreshold = opts.hubThreshold ?? DEFAULT_HUB_THRESHOLD;
+    const includeRemoved = opts.includeRemoved ?? false;
+
+    const focus = this.nodeById.get(opts.nodeId);
+    if (!focus) {
+      return {
+        schemaVersion: 'arch.slice.v1',
+        generation: this.graph.generation,
+        viewKind: 'neighborhood',
+        groupingMode: mode,
+        focusNodeId: opts.nodeId,
+        nodes: [],
+        edges: [],
+        unloadedStubs: [{ id: opts.nodeId, label: opts.nodeId, reason: 'unresolved' }],
+        truncation: { truncated: false, totalUnits: 0, totalEdges: 0, visibleNodes: 0, visibleEdges: 0, omittedNodes: 0, omittedEdges: 0, reason: 'Focus node not found' }
+      };
+    }
+
+    const inc = (direction === 'out' ? [] : (this.inEdges.get(focus.id) ?? []))
+      .filter((e) => includeRemoved || e.status !== 'removed');
+    const out = (direction === 'in' ? [] : (this.outEdges.get(focus.id) ?? []))
+      .filter((e) => includeRemoved || e.status !== 'removed');
+
+    // Deduplicate self-loops and compute unique peer node count (fixes H3!)
+    const seenEdgeIds = new Set<string>();
+    const uniqueEdges: ArchEdge[] = [];
+    const peerIds = new Set<string>();
+    for (const e of [...inc, ...out]) {
+      if (seenEdgeIds.has(e.id)) continue;
+      seenEdgeIds.add(e.id);
+      uniqueEdges.push(e);
+      if (e.source !== focus.id) peerIds.add(e.source);
+      if (e.target !== focus.id) peerIds.add(e.target);
+    }
+
+    const totalDirectEdges = uniqueEdges.length;
+    const focusSliceNode: SliceNode = {
+      id: focus.id,
+      identifier: focus.identifier,
+      label: focus.label ?? focus.identifier,
+      type: focus.type,
+      kind: focus.type,
+      synthetic: false,
+      status: focus.status ?? 'existing',
+      hot: totalDirectEdges >= hubThreshold,
+      badges: totalDirectEdges >= hubThreshold ? [`hub · ${totalDirectEdges} edges`] : focus.badges,
+      details: focus.details
+    };
+
+    // God-model hub containment path!
+    if (totalDirectEdges >= hubThreshold) {
+      const buckets = new Map<string, { dir: 'in' | 'out'; via: string; group: string; count: number; asyncCount: number; peerSet: Set<string> }>();
+
+      const addToBucket = (dir: 'in' | 'out', e: ArchEdge) => {
+        const peerId = dir === 'in' ? e.source : e.target;
+        const peer = this.nodeById.get(peerId);
+        const group = peer ? this.groupOf(peer, mode) : UNASSIGNED_GROUP;
+        const key = `${dir}\0${e.via}\0${group}`;
+        let b = buckets.get(key);
+        if (!b) { b = { dir, via: e.via, group, count: 0, asyncCount: 0, peerSet: new Set() }; buckets.set(key, b); }
+        b.count++;
+        b.peerSet.add(peerId);
+        if (e.async) b.asyncCount++;
+      };
+
+      for (const e of inc) addToBucket('in', e);
+      for (const e of out) {
+        if (e.source === e.target) continue; // already counted once in `inc`
+        addToBucket('out', e);
+      }
+
+      const sorted = [...buckets.values()].sort(
+        (a, b) => b.count - a.count || compareCodePoints(a.group, b.group) || compareCodePoints(a.via, b.via)
+      );
+      const kept = sorted.slice(0, Math.min(20, nodeBudget - 1));
+      const omittedBuckets = sorted.length - kept.length;
+
+      const nodes: SliceNode[] = [focusSliceNode];
+      const edges: SliceEdge[] = [];
+
+      for (const b of kept) {
+        const bid = syntheticHubBucketId(focus.id, b.dir, b.via, b.group);
+        nodes.push({
+          id: bid,
+          label: b.group,
+          type: 'hub_bucket',
+          kind: 'domain',
+          synthetic: true,
+          unitCount: b.peerSet.size,
+          badges: [`${b.dir === 'in' ? '←' : '→'} ${b.via} · ${b.count}`],
+          boundary: {
+            omittedNodes: b.peerSet.size,
+            omittedEdges: b.count,
+            cursor: encodeHubCursor(focus.id, b.dir, b.via, mode, b.group, 0)
+          }
+        });
+        edges.push({
+          id: syntheticBundleId(b.dir === 'in' ? bid : focus.id, b.dir === 'in' ? focus.id : bid),
+          source: b.dir === 'in' ? bid : focus.id,
+          target: b.dir === 'in' ? focus.id : bid,
+          label: `${b.count} ${b.via}`,
+          via: b.via,
+          weight: b.count,
+          async: b.asyncCount > b.count / 2,
+          synthetic: true
+        });
+      }
+
+      return {
+        schemaVersion: 'arch.slice.v1',
+        generation: this.graph.generation,
+        viewKind: 'neighborhood',
+        groupingMode: mode,
+        focusNodeId: focus.id,
+        nodes,
+        edges,
+        unloadedStubs: [],
+        truncation: {
+          truncated: true,
+          totalUnits: peerIds.size + 1,
+          totalEdges: totalDirectEdges,
+          visibleNodes: nodes.length,
+          visibleEdges: edges.length,
+          omittedNodes: peerIds.size,
+          omittedEdges: omittedBuckets,
+          reason: `Hub containment active: grouped ${totalDirectEdges} edges (${peerIds.size} units) on ${focus.identifier} into ${kept.length} buckets`
+        }
+      };
+    }
+
+    // Standard bounded 1-hop neighborhood (interleaving in/out so incoming doesn't starve outgoing)
+    const interleaved: ArchEdge[] = [];
+    const seenInter = new Set<string>();
+    const maxLen = Math.max(inc.length, out.length);
+    for (let i = 0; i < maxLen; i++) {
+      for (const e of [inc[i], out[i]]) {
+        if (!e || seenInter.has(e.id)) continue;
+        seenInter.add(e.id);
+        interleaved.push(e);
+      }
+    }
+
+    const nodesMap = new Map<string, SliceNode>([[focus.id, focusSliceNode]]);
+    const edges: SliceEdge[] = [];
+    const unloadedStubs: UnloadedStub[] = [];
+    let omittedEdges = 0;
+
+    for (const e of interleaved) {
+      const peerId = e.source === focus.id ? e.target : e.source;
+      const peer = this.nodeById.get(peerId);
+      if (!peer) continue;
+      if (!nodesMap.has(peerId) && nodesMap.size >= nodeBudget) {
+        omittedEdges++;
+        continue;
+      }
+      if (edges.length >= edgeBudget) {
+        omittedEdges++;
+        continue;
+      }
+      if (!nodesMap.has(peerId)) {
+        nodesMap.set(peerId, {
+          id: peer.id,
+          identifier: peer.identifier,
+          label: peer.label ?? peer.identifier.split('::').pop() ?? peer.identifier,
+          type: peer.type,
+          kind: peer.type,
+          synthetic: false,
+          status: peer.status ?? 'existing',
+          hot: this.degree(peer.id) >= hubThreshold
+        });
+      }
+      edges.push({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        label: e.label ?? e.via,
+        via: e.via,
+        weight: 1,
+        async: Boolean(e.async),
+        synthetic: false,
+        status: e.status ?? 'existing',
+        evidence: e.evidence
+      });
+    }
+
+    const omittedPeerCount = Math.max(0, peerIds.size - (nodesMap.size - 1));
+    return {
+      schemaVersion: 'arch.slice.v1',
+      generation: this.graph.generation,
+      viewKind: 'neighborhood',
+      groupingMode: mode,
+      focusNodeId: focus.id,
+      nodes: [...nodesMap.values()],
+      edges,
+      unloadedStubs,
+      truncation: {
+        truncated: omittedEdges > 0 || omittedPeerCount > 0,
+        totalUnits: peerIds.size + 1,
+        totalEdges: totalDirectEdges,
+        visibleNodes: nodesMap.size,
+        visibleEdges: edges.length,
+        omittedNodes: omittedPeerCount,
+        omittedEdges
+      }
+    };
+  }
+
+  /**
+   * Expands one page of a URI-encoded hub bucket cursor (works safely with `::` namespaces!).
+   * Returns `nextCursor` whenever more pages remain so page 2+ are always reachable.
+   */
+  expandHubBucket(cursor: string, pageSize = 15): ArchSliceV1 {
+    const parsed = decodeHubCursor(cursor);
+    if (!parsed) {
+      return this.sliceNeighborhood({ nodeId: '', groupingMode: 'package' });
+    }
+    const { hubId, dir, via, mode, group, offset } = parsed;
+    const focus = this.nodeById.get(hubId);
+    if (!focus) {
+      return this.sliceNeighborhood({ nodeId: hubId, groupingMode: mode });
+    }
+
+    const rawEdges = ((dir === 'in' ? this.inEdges.get(focus.id) : this.outEdges.get(focus.id)) ?? [])
+      .filter((e) => e.status !== 'removed');
+    const matched = rawEdges.filter((e) => {
+      if (e.via !== via) return false;
+      const peer = this.nodeById.get(dir === 'in' ? e.source : e.target);
+      return peer ? this.groupOf(peer, mode) === group : false;
+    });
+
+    const page = matched.slice(offset, offset + pageSize);
+    const hasMore = offset + page.length < matched.length;
+    const nextCursor = hasMore ? encodeHubCursor(hubId, dir, via, mode, group, offset + page.length) : null;
+
+    const nodes: SliceNode[] = [{
+      id: focus.id,
+      identifier: focus.identifier,
+      label: focus.label ?? focus.identifier,
+      type: focus.type,
+      kind: focus.type,
+      synthetic: false,
+      status: focus.status ?? 'existing',
+      hot: true
+    }];
+    const edges: SliceEdge[] = [];
+    const seen = new Set([focus.id]);
+
+    for (const e of page) {
+      const peerId = dir === 'in' ? e.source : e.target;
+      const peer = this.nodeById.get(peerId);
+      if (!peer) continue;
+      if (!seen.has(peer.id)) {
+        seen.add(peer.id);
+        nodes.push({
+          id: peer.id,
+          identifier: peer.identifier,
+          label: peer.label ?? peer.identifier.split('::').pop() ?? peer.identifier,
+          type: peer.type,
+          kind: peer.type,
+          synthetic: false,
+          status: peer.status ?? 'existing'
+        });
+      }
+      edges.push({
+        id: e.id,
+        source: e.source,
+        target: e.target,
+        label: e.via,
+        via: e.via,
+        weight: 1,
+        async: Boolean(e.async),
+        synthetic: false,
+        status: e.status ?? 'existing'
+      });
+    }
+
+    return {
+      schemaVersion: 'arch.slice.v1',
+      generation: this.graph.generation,
+      viewKind: 'neighborhood',
+      groupingMode: mode,
+      focusNodeId: focus.id,
+      nextCursor,
+      nodes,
+      edges,
+      unloadedStubs: [],
+      truncation: {
+        truncated: hasMore,
+        totalUnits: matched.length + 1,
+        totalEdges: matched.length,
+        visibleNodes: nodes.length,
+        visibleEdges: edges.length,
+        omittedNodes: Math.max(0, matched.length - (offset + page.length)),
+        omittedEdges: Math.max(0, matched.length - (offset + page.length)),
+        reason: `Showing ${matched.length === 0 ? 0 : offset + 1}–${offset + page.length} of ${matched.length} ${via} edges from ${group}`
+      }
+    };
+  }
+
+  searchUnits(query: string, limit = 20, groupingMode: GroupingMode = 'domainCluster') {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const matches: Array<{ id: string; identifier: string; type: string; group: string | null; score: number }> = [];
+    for (const n of this.graph.nodes) {
+      if (n.status === 'removed') continue;
+      const ident = n.identifier.toLowerCase();
+      const idx = ident.indexOf(q);
+      if (idx === -1) continue;
+      const score = idx === 0 ? 0 : ident.endsWith(q) ? 1 : 2;
+      matches.push({
+        id: n.id,
+        identifier: n.identifier,
+        type: n.type,
+        group: n.memberships?.[groupingMode] ?? null,
+        score
+      });
+    }
+    matches.sort((a, b) => a.score - b.score || a.identifier.length - b.identifier.length || compareCodePoints(a.identifier, b.identifier));
+    return matches.slice(0, limit).map(({ id, identifier, type, group }) => ({ id, identifier, type, group }));
+  }
+
+  /**
+   * Bounded BFS shortest-path finder. Skips removed nodes/edges, checks existence before
+   * returning `found`, and distinguishes `no_path` vs `hub_excluded` vs `budget_exhausted`.
+   */
+  findPath(opts: {
+    fromId: string;
+    toId: string;
+    excludeHubs?: boolean;
+    hubThreshold?: number;
+    maxVisited?: number;
+  }): PathResult {
+    const { fromId, toId, excludeHubs = true, hubThreshold = DEFAULT_HUB_THRESHOLD, maxVisited = 4000 } = opts;
+    const startNode = this.nodeById.get(fromId);
+    const endNode = this.nodeById.get(toId);
+    if (!startNode || !endNode || startNode.status === 'removed' || endNode.status === 'removed') {
+      return { status: 'no_path', nodeIds: [], edgeIds: [], visitedCount: 0 };
+    }
+    if (fromId === toId) {
+      return { status: 'found', nodeIds: [fromId], edgeIds: [], visitedCount: 1 };
+    }
+
+    const bfs = (skipHubs: boolean): PathResult => {
+      const visited = new Set<string>([fromId]);
+      const prev = new Map<string, { nodeId: string; edgeId: string }>();
+      const queue: string[] = [fromId];
+      let head = 0;
+
+      while (head < queue.length) {
+        if (visited.size >= maxVisited) {
+          return { status: 'budget_exhausted', nodeIds: [], edgeIds: [], visitedCount: visited.size };
+        }
+        const cur = queue[head++]!;
+        for (const e of this.outEdges.get(cur) ?? []) {
+          if (e.status === 'removed') continue;
+          const next = e.target;
+          const nextNode = this.nodeById.get(next);
+          if (!nextNode || nextNode.status === 'removed' || visited.has(next)) continue;
+          if (skipHubs && next !== toId && this.degree(next) >= hubThreshold) continue;
+          visited.add(next);
+          prev.set(next, { nodeId: cur, edgeId: e.id });
+          if (next === toId) {
+            const nodeIds: string[] = [toId];
+            const edgeIds: string[] = [];
+            let walker = toId;
+            while (walker !== fromId) {
+              const p = prev.get(walker)!;
+              edgeIds.push(p.edgeId);
+              nodeIds.push(p.nodeId);
+              walker = p.nodeId;
+            }
+            nodeIds.reverse();
+            edgeIds.reverse();
+            return { status: 'found', nodeIds, edgeIds, visitedCount: visited.size };
+          }
+          queue.push(next);
+        }
+      }
+      return { status: 'no_path', nodeIds: [], edgeIds: [], visitedCount: visited.size };
+    };
+
+    const res = bfs(excludeHubs);
+    if (res.status === 'no_path' && excludeHubs) {
+      const withHubs = bfs(false);
+      if (withHubs.status === 'found') {
+        return { status: 'hub_excluded', nodeIds: [], edgeIds: [], visitedCount: res.visitedCount };
+      }
+    }
+    return res;
+  }
+}

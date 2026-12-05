@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lost-in-the.github.io/canopy/schemas/arch.diff.v1.schema.json",
+  "title": "Canopy Semantic Proposal Diff v1",
+  "type": "object",
+  "required": ["schemaVersion", "baseGeneration", "title", "author", "operations"],
+  "properties": {
+    "schemaVersion": { "const": "arch.diff.v1" },
+    "baseGeneration": { "type": "string", "minLength": 1 },
+    "title": { "type": "string", "minLength": 1 },
+    "author": {
+      "type": "object",
+      "required": ["type"],
+      "properties": {
+        "type": { "enum": ["human", "agent"] },
+        "name": { "type": "string" }
+      }
+    },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["opId", "op"],
+        "properties": {
+          "opId": { "type": "string", "minLength": 1 },
+          "op": {
+            "enum": [
+              "add_node", "update_node", "remove_node", "move_node",
+              "add_edge", "remove_edge", "rewire_edge",
+              "split_node", "merge_nodes", "add_note"
+            ]
+          },
+          "rationale": { "type": "string" }
+        }
+      }
+    }
+  }
+}

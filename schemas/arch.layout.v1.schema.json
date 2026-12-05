@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lost-in-the.github.io/canopy/schemas/arch.layout.v1.schema.json",
+  "title": "Canopy Visual Layout Sidecar v1",
+  "type": "object",
+  "required": ["schemaVersion", "generation", "view", "sliceHash", "groupingMode", "positions"],
+  "properties": {
+    "schemaVersion": { "const": "arch.layout.v1" },
+    "generation": { "type": "string", "minLength": 1 },
+    "view": { "type": "string" },
+    "sliceHash": { "type": "string" },
+    "groupingMode": { "enum": ["domainCluster", "package", "namespace"] },
+    "positions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["x", "y"],
+        "properties": {
+          "x": { "type": "number" },
+          "y": { "type": "number" },
+          "pinned": { "type": "boolean" }
+        }
+      }
+    }
+  }
+}

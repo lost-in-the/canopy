@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lost-in-the.github.io/canopy/schemas/arch.slice.v1.schema.json",
+  "title": "Canopy Bounded View Slice v1",
+  "type": "object",
+  "required": ["schemaVersion", "generation", "viewKind", "groupingMode", "nodes", "edges", "unloadedStubs", "truncation"],
+  "properties": {
+    "schemaVersion": { "const": "arch.slice.v1" },
+    "generation": { "type": "string", "minLength": 1 },
+    "viewKind": { "enum": ["overview", "container", "neighborhood", "path"] },
+    "groupingMode": { "enum": ["domainCluster", "package", "namespace"] },
+    "nodes": { "type": "array" },
+    "edges": { "type": "array" },
+    "unloadedStubs": { "type": "array" },
+    "truncation": {
+      "type": "object",
+      "required": ["truncated", "totalUnits", "totalEdges", "visibleNodes", "visibleEdges", "omittedNodes", "omittedEdges"]
+    }
+  }
+}

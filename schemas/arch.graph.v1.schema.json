@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lost-in-the.github.io/canopy/schemas/arch.graph.v1.schema.json",
+  "title": "Canopy Canonical Architecture Graph v1",
+  "type": "object",
+  "required": ["schemaVersion", "generation", "preset", "nodes", "edges"],
+  "properties": {
+    "schemaVersion": { "const": "arch.graph.v1" },
+    "generation": { "type": "string", "minLength": 1 },
+    "preset": { "type": "string", "minLength": 1 },
+    "meta": {
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "source": { "type": "string" },
+        "generatedAt": { "type": "string", "format": "date-time" },
+        "totalUnits": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "identifier", "type"],
+        "properties": {
+          "id": { "type": "string", "not": { "pattern": "^syn:" } },
+          "identifier": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "minLength": 1 },
+          "label": { "type": "string" },
+          "layer": { "type": "string" },
+          "filePath": { "type": ["string", "null"] },
+          "status": { "enum": ["existing", "proposed", "modified", "removed"] },
+          "memberships": {
+            "type": "object",
+            "properties": {
+              "domainCluster": { "type": ["string", "null"] },
+              "package": { "type": ["string", "null"] },
+              "namespace": { "type": ["string", "null"] },
+              "environment": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "source", "target", "via"],
+        "properties": {
+          "id": { "type": "string", "not": { "pattern": "^syn:" } },
+          "source": { "type": "string" },
+          "target": { "type": "string" },
+          "via": { "type": "string" },
+          "async": { "type": "boolean" },
+          "evidence": { "enum": ["static", "inferred", "runtime", "declared"] },
+          "status": { "enum": ["existing", "proposed", "modified", "removed"] }
+        }
+      }
+    }
+  }
+}
