@@ -1176,6 +1176,7 @@ export class CanopyMapElement extends HTMLElement {
     this.viewMode = 'architecture';
     this.syncPressed(this.viewSegEl, 'data-view', 'architecture');
     this.syncToolbarForView();
+    this.renderOverlayBar();
     this.stopFlowLoop();
     await this.commitArchitectureSlice(slice, seq);
   }
@@ -1190,6 +1191,7 @@ export class CanopyMapElement extends HTMLElement {
     this.viewMode = mode;
     this.syncPressed(this.viewSegEl, 'data-view', mode);
     this.syncToolbarForView();
+    this.renderOverlayBar();
     this.stopFlowLoop();
     await this.renderCommittedView();
   }
@@ -2498,6 +2500,7 @@ export class CanopyMapElement extends HTMLElement {
     this.viewMode = 'architecture';
     this.syncPressed(this.viewSegEl, 'data-view', 'architecture');
     this.syncToolbarForView();
+    this.renderOverlayBar();
     this.stopFlowLoop();
     this.selectedNodeId = nodeId;
     void this.focusNeighborhood(nodeId);
