@@ -27,14 +27,20 @@ import {
   layoutFlowSequence,
   layoutStateMachine,
   placeEdgeLabelsDeterministically,
+  resolveBlastOverlay,
+  resolveFlowOverlay,
   resolveKindStyle,
+  resolveTimelineWindow,
   toMarkdown,
   toMermaid,
   toMermaidSequence,
   toMermaidState,
+  type ArchBlastOverlay,
   type ArchDiffV1,
+  type ArchFlowOverlay,
   type ArchGraphV1,
   type ArchSliceV1,
+  type ArchTimelineCommit,
   type ConfluentBusGroup,
   type DataProvider,
   type DiffDraft,
@@ -42,6 +48,9 @@ import {
   type EvaluatedFlow,
   type GroupingMode,
   type OpApplyResult,
+  type ResolvedBlastOverlay,
+  type ResolvedFlowOverlay,
+  type ResolvedTimelineWindow,
   type SliceNode,
   type VerifyDiffResult
 } from '../core/index.ts';
@@ -115,10 +124,30 @@ export class CanopyMapElement extends HTMLElement {
   private diffNotes: DiffNote[] = [];
   private staleBaseWarning = false;
   private diffMode: 'as-is' | 'diff' | 'to-be' = 'diff';
+  private diffFocus = true;
   private activeNavTarget:
     | { kind: 'overview' }
     | { kind: 'container'; containerName: string }
     | { kind: 'neighborhood'; nodeId: string } = { kind: 'overview' };
+
+  // v1.3 woods-map parity overlays (Blast Radius, Flow Overlay, Commit Timeline Scrubber)
+  private blastOverlay: ArchBlastOverlay | null = null;
+  private flowOverlay: ArchFlowOverlay | null = null;
+  private flowOverlayStepIdx = -1;
+  private flowOverlayTimer: ReturnType<typeof setTimeout> | null = null;
+  private timelineCommits: ArchTimelineCommit[] | null = null;
+  private timelineFrom = 0;
+  private timelineTo = 0;
+
+  // v1.3 Card drag + generation-keyed layout persistence
+  private static readonly READABLE_ZOOM = 0.75;
+  private static readonly POSITIONS_KEY = 'canopy:positions:v1';
+  private static readonly POSITIONS_KEPT = 24;
+  private dragNodeId: string | null = null;
+  private dragPointerId: number | null = null;
+  private dragStartClient = { x: 0, y: 0 };
+  private dragStartPos = { x: 0, y: 0 };
+  private hasManualPositions = false;
 
   // Navigation & search concurrency tokens (prevents stale overwrites)
   private navSeq = 0;
@@ -178,6 +207,8 @@ export class CanopyMapElement extends HTMLElement {
   private diffSegEl!: HTMLElement;
   private searchWrapEl!: HTMLElement;
   private noticeEl!: HTMLElement;
+  private overlayBarEl!: HTMLElement;
+  private resetLayoutBtnEl!: HTMLButtonElement;
   private viewportEl!: HTMLElement;
   private svgScene!: SVGSVGElement;
   private cameraG!: SVGGElement;
@@ -241,6 +272,7 @@ export class CanopyMapElement extends HTMLElement {
 
   disconnectedCallback(): void {
     this.stopFlowLoop();
+    this.stopFlowOverlayPlay();
     this.cancelHoverLeave();
     this.navAbort?.abort();
     this.searchAbort?.abort();
@@ -433,7 +465,7 @@ export class CanopyMapElement extends HTMLElement {
       this.outlineBtnEl.setAttribute('aria-pressed', String(this.showOutline));
       this.sidePanelEl.classList.toggle('hidden', !this.showOutline);
       this.renderOutline();
-      requestAnimationFrame(() => this.fitToViewport());
+      requestAnimationFrame(() => this.fitSmart());
     });
 
     this.exportBtnEl = h('button', { type: 'button', class: 'btn', 'data-action': 'toggle-export', 'aria-pressed': 'false' }, 'PR / Export');
@@ -496,6 +528,14 @@ export class CanopyMapElement extends HTMLElement {
     this.svgScene.appendChild(this.cameraG);
 
     const zoomHud = h('div', { class: 'zoom-hud' });
+    this.resetLayoutBtnEl = h('button', {
+      type: 'button',
+      class: 'btn hidden',
+      'data-action': 'reset-layout',
+      'aria-label': 'Reset dragged card positions',
+      title: 'Reset manually moved cards back to auto layout'
+    }, 'Reset layout');
+    this.resetLayoutBtnEl.addEventListener('click', () => this.resetLayoutPositions());
     const btnOut = h('button', { type: 'button', class: 'btn', 'aria-label': 'Zoom out' }, '−');
     const btnFit = h('button', { type: 'button', class: 'btn', 'aria-label': 'Fit to viewport' }, 'Fit');
     const btnIn = h('button', { type: 'button', class: 'btn', 'aria-label': 'Zoom in' }, '+');
@@ -508,10 +548,10 @@ export class CanopyMapElement extends HTMLElement {
       title: 'Expand chart to full viewport (Esc to exit)'
     }, 'Expand');
     btnOut.addEventListener('click', () => this.zoomBy(0.87));
-    btnFit.addEventListener('click', () => this.fitToViewport());
+    btnFit.addEventListener('click', () => this.fitToViewport({ allowShrink: true }));
     btnIn.addEventListener('click', () => this.zoomBy(1.15));
     this.expandBtnEl.addEventListener('click', () => this.setExpanded(!this.isExpanded));
-    zoomHud.append(btnOut, btnFit, btnIn, this.expandBtnEl);
+    zoomHud.append(this.resetLayoutBtnEl, btnOut, btnFit, btnIn, this.expandBtnEl);
 
     this.viewportEl.append(hudTop, this.svgScene, zoomHud);
 
@@ -657,7 +697,8 @@ export class CanopyMapElement extends HTMLElement {
 
     this.liveRegionEl = h('div', { class: 'sr-only', 'aria-live': 'polite' });
 
-    shell.append(toolbar, this.noticeEl, workspace, this.playbackBarEl, this.exportDrawerEl, this.liveRegionEl);
+    this.overlayBarEl = h('div', { class: 'overlay-bar hidden', role: 'region', 'aria-label': 'Graph overlay controls' });
+    shell.append(toolbar, this.noticeEl, this.overlayBarEl, workspace, this.playbackBarEl, this.exportDrawerEl, this.liveRegionEl);
     this.root.appendChild(shell);
 
     this.wireInteractions(shell);
@@ -674,8 +715,24 @@ export class CanopyMapElement extends HTMLElement {
     this.svgScene.addEventListener('pointerdown', (ev) => {
       const isTouch = ev.pointerType === 'touch';
       const targetEl = ev.target as Element;
+      const cardEl = targetEl.closest('.node-g') as SVGGElement | null;
+      // Card drag on primary mouse/pen button in Architecture view (clicks below 5px still select/drill normally)
+      if (!isTouch && ev.button === 0 && cardEl && this.viewMode === 'architecture' && this.currentLayout) {
+        const nodeId = cardEl.dataset.nodeId;
+        const pos = nodeId ? this.currentLayout.nodes.find((n) => n.id === nodeId) : null;
+        if (nodeId && pos) {
+          this.dragNodeId = nodeId;
+          this.dragPointerId = ev.pointerId;
+          this.didDrag = false;
+          this.dragStartClient = { x: ev.clientX, y: ev.clientY };
+          this.dragStartPos = { x: pos.x, y: pos.y };
+          this.activePointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+          return;
+        }
+      }
+
       const onInteractive = Boolean(
-        targetEl.closest('.node-g') ||
+        cardEl ||
         targetEl.closest('.edge-g') ||
         targetEl.closest('.edge-lbl-g[data-edge-id], .edge-lbl-g[data-bus-id]')
       );
@@ -728,6 +785,22 @@ export class CanopyMapElement extends HTMLElement {
         return;
       }
 
+      if (this.dragPointerId === ev.pointerId && this.dragNodeId && this.currentLayout) {
+        const dx = ev.clientX - this.dragStartClient.x;
+        const dy = ev.clientY - this.dragStartClient.y;
+        if (!this.didDrag && Math.hypot(dx, dy) > 5) {
+          this.didDrag = true;
+          this.svgScene.classList.add('panning');
+          try { this.svgScene.setPointerCapture(ev.pointerId); } catch {}
+        }
+        if (this.didDrag) {
+          const nx = Math.round(this.dragStartPos.x + dx / Math.max(0.1, this.cam.scale));
+          const ny = Math.round(this.dragStartPos.y + dy / Math.max(0.1, this.cam.scale));
+          this.moveDraggedNode(this.dragNodeId, nx, ny);
+        }
+        return;
+      }
+
       if (this.panPointerId === ev.pointerId) {
         const dx = ev.clientX - this.panStart.x;
         const dy = ev.clientY - this.panStart.y;
@@ -745,6 +818,20 @@ export class CanopyMapElement extends HTMLElement {
     });
 
     const endPointer = (ev: PointerEvent) => {
+      if (this.dragPointerId === ev.pointerId) {
+        const movedNodeId = this.dragNodeId;
+        const wasDragged = this.didDrag;
+        this.dragPointerId = null;
+        this.dragNodeId = null;
+        this.activePointers.delete(ev.pointerId);
+        this.svgScene.classList.remove('panning');
+        if (wasDragged && movedNodeId && this.currentSlice && this.currentLayout) {
+          this.persistCurrentPositions();
+          this.hasManualPositions = true;
+          this.resetLayoutBtnEl.classList.remove('hidden');
+        }
+        return;
+      }
       if (!this.activePointers.has(ev.pointerId)) return;
       this.activePointers.delete(ev.pointerId);
       this.pinchPrev = null;
@@ -829,7 +916,7 @@ export class CanopyMapElement extends HTMLElement {
       else if (ev.key === 'ArrowDown') { ev.preventDefault(); this.cam.y -= step; this.scheduleCamera(); }
       else if (ev.key === '+' || ev.key === '=') { ev.preventDefault(); this.zoomBy(1.15); }
       else if (ev.key === '-') { ev.preventDefault(); this.zoomBy(0.85); }
-      else if (ev.key === '0') { ev.preventDefault(); this.fitToViewport(); }
+      else if (ev.key === '0') { ev.preventDefault(); this.fitToViewport({ allowShrink: true }); }
     });
 
     // Debounced, cancellable search
@@ -1024,7 +1111,7 @@ export class CanopyMapElement extends HTMLElement {
     this.proposeBtnEl.setAttribute('aria-pressed', String(this.showEditor));
     this.syncToolbarForView();
     if (this.showEditor) this.renderEditorPanel();
-    requestAnimationFrame(() => this.fitToViewport());
+    requestAnimationFrame(() => this.fitSmart());
   }
 
   async undoProposal(): Promise<void> {
@@ -1167,21 +1254,103 @@ export class CanopyMapElement extends HTMLElement {
     await this.commitArchitectureSlice(slice, seq);
   }
 
+  async setDiffFocus(enabled: boolean): Promise<void> {
+    this.diffFocus = enabled;
+    if (this.activeNavTarget.kind === 'container') {
+      await this.drillIntoContainer(this.activeNavTarget.containerName);
+    }
+  }
+
+  setBlastOverlay(overlay: ArchBlastOverlay | null): void {
+    this.blastOverlay = overlay;
+    if (overlay) {
+      this.stopFlowOverlayPlay();
+      this.flowOverlay = null;
+      this.flowOverlayStepIdx = -1;
+      this.timelineCommits = null;
+    }
+    this.renderOverlayBar();
+    this.applyHighlightClasses();
+    if (overlay && this.currentSlice && this.viewMode === 'architecture') {
+      const resolved = resolveBlastOverlay(this.currentSlice, overlay);
+      if (resolved.activeNodeIds.size > 0) this.focusNodesInViewport([...resolved.activeNodeIds]);
+    }
+  }
+
+  setFlowOverlay(overlay: ArchFlowOverlay | null): void {
+    this.stopFlowOverlayPlay();
+    this.flowOverlay = overlay;
+    this.flowOverlayStepIdx = -1;
+    if (overlay) {
+      this.blastOverlay = null;
+      this.timelineCommits = null;
+    }
+    this.renderOverlayBar();
+    this.applyHighlightClasses();
+    if (overlay && this.currentSlice && this.viewMode === 'architecture') {
+      const resolved = resolveFlowOverlay(this.currentSlice, overlay);
+      if (resolved.drawnNodeIds.size > 0) this.focusNodesInViewport([...resolved.drawnNodeIds]);
+    }
+  }
+
+  setTimelineOverlay(commits: ArchTimelineCommit[] | null, range?: { from?: number; to?: number }): void {
+    this.timelineCommits = commits && commits.length > 0 ? commits : null;
+    if (this.timelineCommits) {
+      this.stopFlowOverlayPlay();
+      this.blastOverlay = null;
+      this.flowOverlay = null;
+      this.flowOverlayStepIdx = -1;
+      const maxIdx = this.timelineCommits.length - 1;
+      this.timelineFrom = Math.max(0, Math.min(maxIdx, range?.from ?? 0));
+      this.timelineTo = Math.max(this.timelineFrom, Math.min(maxIdx, range?.to ?? maxIdx));
+    }
+    this.renderOverlayBar();
+    this.applyHighlightClasses();
+  }
+
+  clearOverlays(): void {
+    this.stopFlowOverlayPlay();
+    this.blastOverlay = null;
+    this.flowOverlay = null;
+    this.flowOverlayStepIdx = -1;
+    this.timelineCommits = null;
+    this.renderOverlayBar();
+    this.applyHighlightClasses();
+  }
+
+  resetLayoutPositions(): void {
+    if (!this.currentSlice) return;
+    const key = this.slicePositionKey(this.currentSlice);
+    try {
+      const raw = localStorage.getItem(CanopyMapElement.POSITIONS_KEY);
+      if (raw) {
+        const store = JSON.parse(raw) as { order: string[]; entries: Record<string, Record<string, { x: number; y: number }>> };
+        delete store.entries[key];
+        store.order = store.order.filter((k) => k !== key);
+        localStorage.setItem(CanopyMapElement.POSITIONS_KEY, JSON.stringify(store));
+      }
+    } catch {}
+    this.hasManualPositions = false;
+    this.resetLayoutBtnEl.classList.add('hidden');
+    if (this.currentSlice) void this.commitArchitectureSlice(this.currentSlice, this.navSeq);
+  }
+
   async drillIntoContainer(containerName: string): Promise<void> {
     this.activeNavTarget = { kind: 'container', containerName };
     const { seq, signal } = this.beginNavigation();
     const mode = this.groupingMode;
     const includeRemoved = this.diffMode !== 'to-be';
+    const diffFocus = this.diffMode === 'diff' && this.diffFocus;
 
     let slice: ArchSliceV1 | null = null;
     if (this.provider && this.currentSlice) {
       slice = await this.provider.loadContainer({ generation: this.currentSlice.generation, groupingMode: mode, containerName, signal });
     } else {
       try {
-        const res = await this.callIndexWorker('container', { groupingMode: mode, containerName, includeRemoved });
+        const res = await this.callIndexWorker('container', { groupingMode: mode, containerName, includeRemoved, diffFocus });
         slice = res.slice;
       } catch {
-        slice = this.localIndex?.sliceContainer({ groupingMode: mode, containerName, includeRemoved }) ?? null;
+        slice = this.localIndex?.sliceContainer({ groupingMode: mode, containerName, includeRemoved, diffFocus }) ?? null;
       }
     }
     if (seq !== this.navSeq || !slice) return;
@@ -1299,9 +1468,11 @@ export class CanopyMapElement extends HTMLElement {
     const layout = await this.layoutClient.layoutSlice(slice, measured);
     if (!layout || expectedSeq !== this.navSeq || this.viewMode !== 'architecture') return false;
 
-    // Atomic commit: slice + layout + reconciled selection + HUD
+    // Atomic commit: slice + layout + persisted positions + reconciled selection + HUD
     this.currentSlice = slice;
     this.currentLayout = layout;
+    this.hasManualPositions = this.applyPersistedPositions(slice, layout);
+    this.resetLayoutBtnEl.classList.toggle('hidden', !this.hasManualPositions);
     this.sceneBounds = { width: layout.width, height: layout.height };
     this.syncPressed(this.groupSegEl, 'data-group', slice.groupingMode);
 
@@ -1317,7 +1488,11 @@ export class CanopyMapElement extends HTMLElement {
     this.pinnedBusId = null;
 
     this.renderArchitectureSvg(slice, layout);
-    this.fitToViewport();
+    this.renderOverlayBar();
+    this.applyHighlightClasses();
+
+    // Smart readable viewport fit: clamp automatic zoom >= READABLE_ZOOM centered on diff / overlay / hub focus
+    this.fitSmart();
     this.syncSceneLod();
     this.renderArchitectureHud(slice, layout);
     this.renderOutline();
@@ -2264,10 +2439,68 @@ export class CanopyMapElement extends HTMLElement {
     }
 
     const hasAnyFocus = Boolean(focusedEdge || focusedBus || focus);
+
+    // Resolve active woods-map parity overlays (Blast Radius, Flow Overlay, Commit Timeline)
+    const resolvedBlast: ResolvedBlastOverlay | null =
+      this.viewMode === 'architecture' && this.currentSlice && this.blastOverlay
+        ? resolveBlastOverlay(this.currentSlice, this.blastOverlay)
+        : null;
+    const resolvedFlow: ResolvedFlowOverlay | null =
+      this.viewMode === 'architecture' && this.currentSlice && this.flowOverlay
+        ? resolveFlowOverlay(this.currentSlice, this.flowOverlay)
+        : null;
+    const resolvedTimeline: ResolvedTimelineWindow | null =
+      this.viewMode === 'architecture' && this.currentSlice && this.timelineCommits
+        ? resolveTimelineWindow(this.currentSlice, this.timelineCommits, this.timelineFrom, this.timelineTo)
+        : null;
+    const activeFlowStep =
+      resolvedFlow && this.flowOverlayStepIdx >= 0 && this.flowOverlayStepIdx < resolvedFlow.drawnSteps.length
+        ? resolvedFlow.drawnSteps[this.flowOverlayStepIdx]!
+        : null;
+    const hasOverlay = Boolean(resolvedBlast || resolvedFlow || resolvedTimeline);
+
+    // In Diff mode, gently de-emphasize unchanged context so proposed/removed changes stand out immediately
+    const diffActiveNodeIds = new Set<string>();
+    const diffActiveEdgeIds = new Set<string>();
+    if (this.viewMode === 'architecture' && this.diffMode === 'diff' && this.currentSlice) {
+      for (const n of this.currentSlice.nodes) {
+        if (n.status && n.status !== 'existing') diffActiveNodeIds.add(n.id);
+      }
+      for (const e of this.currentSlice.edges) {
+        if (e.status && e.status !== 'existing') {
+          diffActiveEdgeIds.add(e.id);
+          diffActiveNodeIds.add(e.source);
+          diffActiveNodeIds.add(e.target);
+        }
+      }
+    }
+    const useDiffEmphasis = !hasAnyFocus && !hasOverlay && diffActiveNodeIds.size > 0;
+
     for (const g of this.nodesG.querySelectorAll<SVGGElement>('.node-g')) {
       const id = g.dataset.nodeId!;
       g.classList.toggle('selected', id === this.selectedNodeId);
       g.classList.toggle('dimmed', Boolean(hasAnyFocus && !connected.has(id)));
+      g.classList.toggle('diff-bg', Boolean(useDiffEmphasis && !diffActiveNodeIds.has(id)));
+
+      const ovFocus = Boolean(resolvedBlast?.focusIds.has(id));
+      const bDist = resolvedBlast?.distanceByNodeId.get(id);
+      const ovRisk = Boolean(resolvedBlast?.riskIds.has(id));
+      const ovChanged = Boolean(resolvedBlast?.changedIds.has(id));
+      const ovFlow = Boolean(resolvedFlow?.drawnNodeIds.has(id));
+      const ovFlowCur = Boolean(activeFlowStep && activeFlowStep.nodeId === id);
+      const ovTimeline = Boolean(resolvedTimeline?.touchedNodeIds.has(id));
+      const inOverlay = ovFocus || bDist !== undefined || ovRisk || ovChanged || ovFlow || ovTimeline;
+
+      g.classList.toggle('ov-focus', ovFocus);
+      g.classList.toggle('ov-blast-1', bDist === 1);
+      g.classList.toggle('ov-blast-2', bDist === 2);
+      g.classList.toggle('ov-blast-3', bDist === 3);
+      g.classList.toggle('ov-risk', ovRisk);
+      g.classList.toggle('ov-changed', ovChanged);
+      g.classList.toggle('ov-flow', ovFlow);
+      g.classList.toggle('ov-flow-cur', ovFlowCur);
+      g.classList.toggle('ov-timeline', ovTimeline);
+      g.classList.toggle('ov-dimmed', Boolean(hasOverlay && !hasAnyFocus && !inOverlay));
     }
 
     const highlightedEdges: SVGGElement[] = [];
@@ -2294,16 +2527,37 @@ export class CanopyMapElement extends HTMLElement {
       }
 
       const active = Boolean(hasAnyFocus && isConn);
+      const ovFlowEdge = Boolean(eid && resolvedFlow?.drawnEdgeIds.has(eid));
+      const ovFlowCurEdge = Boolean(eid && activeFlowStep && activeFlowStep.edgeId === eid);
+      const ovBlastEdge = Boolean(eid && resolvedBlast?.activeEdgeIds.has(eid));
+      const ovTimelineEdge = Boolean(
+        resolvedTimeline &&
+          g.dataset.source &&
+          g.dataset.target &&
+          resolvedTimeline.touchedNodeIds.has(g.dataset.source) &&
+          resolvedTimeline.touchedNodeIds.has(g.dataset.target)
+      );
+      const inOverlay = ovFlowEdge || ovBlastEdge || ovTimelineEdge;
+
       g.classList.toggle('dimmed', Boolean(hasAnyFocus && !isConn));
       g.classList.toggle('highlighted', active);
+      g.classList.toggle('diff-bg', Boolean(useDiffEmphasis && (!eid || !diffActiveEdgeIds.has(eid))));
+      g.classList.toggle('ov-flow', ovFlowEdge);
+      g.classList.toggle('ov-flow-cur', ovFlowCurEdge);
+      g.classList.toggle('ov-blast', ovBlastEdge);
+      g.classList.toggle('ov-dimmed', Boolean(hasOverlay && !hasAnyFocus && !inOverlay));
+
       for (const path of g.querySelectorAll<SVGPathElement>('.edge-path')) {
         path.classList.toggle('highlighted', active);
         const baseMarker = path.getAttribute('data-base-marker');
         if (baseMarker) {
-          path.setAttribute('marker-end', active && baseMarker === 'url(#canopy-arrow)' ? 'url(#canopy-arrow-hi)' : baseMarker);
+          let nextMarker = baseMarker;
+          if (active && baseMarker === 'url(#canopy-arrow)') nextMarker = 'url(#canopy-arrow-hi)';
+          else if ((ovFlowCurEdge || ovFlowEdge) && baseMarker === 'url(#canopy-arrow)') nextMarker = 'url(#canopy-arrow-info)';
+          path.setAttribute('marker-end', nextMarker);
         }
       }
-      if (active) highlightedEdges.push(g);
+      if (active || ovFlowCurEdge || ovFlowEdge || ovBlastEdge) highlightedEdges.push(g);
     }
     // Paint highlighted wires on top of dimmed wires so crossing halos never cut active edges
     for (const g of highlightedEdges) this.edgesG.appendChild(g);
@@ -2333,10 +2587,24 @@ export class CanopyMapElement extends HTMLElement {
       }
 
       const active = Boolean(hasAnyFocus && isConn);
+      const ovFlowLbl = Boolean(eid && resolvedFlow?.drawnEdgeIds.has(eid));
+      const ovBlastLbl = Boolean(eid && resolvedBlast?.activeEdgeIds.has(eid));
+      const ovTimelineLbl = Boolean(
+        resolvedTimeline &&
+          lg.dataset.source &&
+          lg.dataset.target &&
+          resolvedTimeline.touchedNodeIds.has(lg.dataset.source) &&
+          resolvedTimeline.touchedNodeIds.has(lg.dataset.target)
+      );
+      const ovEdgeHit = ovFlowLbl || ovBlastLbl || ovTimelineLbl;
       lg.classList.toggle('dimmed', Boolean(hasAnyFocus && !isConn));
       lg.classList.toggle('highlighted', active);
       lg.classList.toggle('edge-direct', isDirect);
-      if (active) highlightedLabels.push(lg);
+      lg.classList.toggle('diff-bg', Boolean(useDiffEmphasis && (!eid || !diffActiveEdgeIds.has(eid))));
+      lg.classList.toggle('ov-flow', ovFlowLbl);
+      lg.classList.toggle('ov-blast', ovBlastLbl);
+      lg.classList.toggle('ov-dimmed', Boolean(hasOverlay && !hasAnyFocus && !ovEdgeHit));
+      if (active || ovEdgeHit) highlightedLabels.push(lg);
     }
     for (const lg of highlightedLabels) this.edgeLabelsG.appendChild(lg);
   }
@@ -2360,6 +2628,38 @@ export class CanopyMapElement extends HTMLElement {
       backBtn.addEventListener('click', () => void this.loadOverview());
       const scopeLabel = this.formatScopeLabel(slice);
       this.crumbEl.replaceChildren(backBtn, h('span', { class: 'hud-sep' }, '·'), h('strong', {}, scopeLabel));
+      const hasDiffInSlice =
+        this.diffMode === 'diff' &&
+        slice.viewKind === 'container' &&
+        (slice.nodes.some((n) => n.status && n.status !== 'existing') ||
+          slice.edges.some((e) => e.status && e.status !== 'existing'));
+      if (hasDiffInSlice && slice.truncation.totalUnits > slice.nodes.filter((n) => !n.synthetic).length) {
+        const toggleFocusBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'crumb-pill',
+            'data-action': 'toggle-diff-focus',
+            'aria-pressed': String(this.diffFocus)
+          },
+          this.diffFocus ? `Show all ${slice.truncation.totalUnits}` : 'Diff focus'
+        );
+        toggleFocusBtn.addEventListener('click', () => void this.setDiffFocus(!this.diffFocus));
+        this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), toggleFocusBtn);
+      } else if (hasDiffInSlice && !this.diffFocus) {
+        const toggleFocusBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'crumb-pill',
+            'data-action': 'toggle-diff-focus',
+            'aria-pressed': 'false'
+          },
+          'Diff focus'
+        );
+        toggleFocusBtn.addEventListener('click', () => void this.setDiffFocus(true));
+        this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), toggleFocusBtn);
+      }
       if (slice.nextCursor && slice.focusNodeId) {
         const nextBtn = h('button', { type: 'button' }, 'Next page →');
         const focusId = slice.focusNodeId;
@@ -2956,26 +3256,61 @@ export class CanopyMapElement extends HTMLElement {
       const res = resultMap.get(op.opId);
       const hasConflict = Boolean(res && res.status !== 'applied');
       const li = h('li', { class: `ed-op${hasConflict ? ' has-conflict' : ''}`, 'data-op-id': op.opId });
-      const main = h('div', { class: 'ed-op-main' });
+      const opTarget = this.resolveOperationTarget(op);
+      const main = h('button', {
+        type: 'button',
+        class: 'ed-op-main ed-op-btn',
+        title: 'Click to focus this change on the canvas'
+      });
       const top = h('div', { class: 'ed-op-top' });
       top.append(
         h('span', { class: `ed-op-badge kind-${desc.kind}` }, desc.badge),
-        h('span', { class: 'ed-op-text', title: desc.summary }, desc.summary)
+        h('span', { class: 'ed-op-text' }, desc.summary)
       );
       main.appendChild(top);
       if ('rationale' in op && op.rationale) {
-        main.appendChild(h('span', { class: 'ed-op-rat', title: op.rationale }, op.rationale));
+        main.appendChild(h('span', { class: 'ed-op-rat' }, op.rationale));
       }
       if (hasConflict && res?.message) {
         main.appendChild(h('span', { class: 'ed-op-err' }, `${res.status}: ${res.message}`));
       }
+      main.addEventListener('mouseenter', () => {
+        this.cancelHoverLeave();
+        if (opTarget.edgeId) {
+          this.hoveredEdgeId = opTarget.edgeId;
+          this.hoveredNodeId = null;
+        } else if (opTarget.nodeIds[0]) {
+          this.hoveredNodeId = opTarget.nodeIds[0];
+          this.hoveredEdgeId = null;
+        }
+        this.applyHighlightClasses();
+      });
+      main.addEventListener('mouseleave', () => {
+        this.hoveredEdgeId = null;
+        this.hoveredNodeId = null;
+        this.applyHighlightClasses();
+      });
+      main.addEventListener('click', () => {
+        if (opTarget.edgeId) {
+          this.pinnedEdgeId = opTarget.edgeId;
+          this.pinnedBusId = null;
+        } else if (opTarget.nodeIds[0]) {
+          this.selectedNodeId = opTarget.nodeIds[0];
+          this.pinnedEdgeId = null;
+          this.pinnedBusId = null;
+          this.renderEditorBody();
+        }
+        if (opTarget.nodeIds.length > 0) this.focusNodesInViewport(opTarget.nodeIds);
+        this.applyHighlightClasses();
+      });
       const del = h('button', {
         type: 'button',
         class: 'ed-op-del',
         'aria-label': `Remove operation ${desc.summary}`,
         title: 'Remove this operation'
       }, '×');
-      del.addEventListener('click', () => {
+      del.addEventListener('click', (ev) => {
+        ev.stopPropagation();
         if (!this.diffDraft) return;
         void this.commitDraft(draftDeleteOp(this.diffDraft, op.opId), `Removed ${desc.badge}`);
       });
@@ -3066,7 +3401,386 @@ export class CanopyMapElement extends HTMLElement {
     this.scheduleCamera();
   }
 
-  fitToViewport(): void {
+  // ---------- v1.3 Overlays UI, Card Drag & Smart Viewport ----------
+
+  private resolveOperationTarget(op: ArchDiffV1['operations'][number]): { nodeIds: string[]; edgeId?: string } {
+    switch (op.op) {
+      case 'add_node':
+        return { nodeIds: [op.node.id] };
+      case 'update_node':
+      case 'remove_node':
+      case 'move_node':
+        return { nodeIds: [op.nodeId] };
+      case 'add_edge':
+        return { nodeIds: [op.edge.source, op.edge.target], edgeId: op.edge.id };
+      case 'remove_edge':
+      case 'rewire_edge': {
+        const edge =
+          this.currentSlice?.edges.find((e) => e.id === op.edgeId) ??
+          this.appliedGraph?.edges.find((e) => e.id === op.edgeId) ??
+          this.baseGraph?.edges.find((e) => e.id === op.edgeId);
+        const ids = edge ? [edge.source, edge.target] : [];
+        return { nodeIds: ids, edgeId: op.edgeId };
+      }
+      case 'add_note':
+        return { nodeIds: [op.targetId] };
+      case 'split_node':
+        return { nodeIds: [op.sourceId, ...op.into.map((n) => n.id)] };
+      default:
+        return { nodeIds: [] };
+    }
+  }
+
+  private defaultFocusNodeIds(slice: ArchSliceV1, layout: LayoutResult): string[] {
+    if (this.blastOverlay) {
+      const r = resolveBlastOverlay(slice, this.blastOverlay);
+      if (r.activeNodeIds.size > 0) return [...r.activeNodeIds];
+    }
+    if (this.flowOverlay) {
+      const r = resolveFlowOverlay(slice, this.flowOverlay);
+      if (r.drawnNodeIds.size > 0) return [...r.drawnNodeIds];
+    }
+    if (this.timelineCommits) {
+      const r = resolveTimelineWindow(slice, this.timelineCommits, this.timelineFrom, this.timelineTo);
+      if (r.touchedNodeIds.size > 0) return [...r.touchedNodeIds];
+    }
+    if (this.diffMode === 'diff' && slice.viewKind === 'container') {
+      const ids = new Set<string>();
+      for (const n of slice.nodes) {
+        if (n.status && n.status !== 'existing') ids.add(n.id);
+      }
+      for (const e of slice.edges) {
+        if (e.status && e.status !== 'existing') {
+          ids.add(e.source);
+          ids.add(e.target);
+        }
+      }
+      if (ids.size > 0) return [...ids];
+    }
+    // Tall single-column neighborhoods clamp to readable zoom centered on focus; balanced 2-wing stars fit whole
+    if (slice.viewKind === 'neighborhood' && slice.focusNodeId) {
+      const focusNode = layout.nodes.find((n) => n.id === slice.focusNodeId);
+      const isBalancedStar =
+        focusNode &&
+        layout.nodes.filter((n) => n.id !== focusNode.id && n.x + n.width < focusNode.x).length >= 4 &&
+        layout.nodes.filter((n) => n.id !== focusNode.id && n.x > focusNode.x + focusNode.width).length >= 4;
+      if (!isBalancedStar) return [slice.focusNodeId];
+    }
+    return [];
+  }
+
+  private stopFlowOverlayPlay(): void {
+    if (this.flowOverlayTimer) {
+      clearTimeout(this.flowOverlayTimer);
+      this.flowOverlayTimer = null;
+    }
+  }
+
+  private toggleFlowOverlayPlay(resolved: ResolvedFlowOverlay): void {
+    if (this.flowOverlayTimer) {
+      this.stopFlowOverlayPlay();
+      this.renderOverlayBar();
+      return;
+    }
+    if (resolved.drawnSteps.length === 0) return;
+
+    if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      this.flowOverlayStepIdx = -1;
+      this.applyHighlightClasses();
+      this.renderOverlayBar();
+      this.announce(`Flow ${resolved.entryPoint}: ${resolved.drawnSteps.length} of ${resolved.total} steps lit`);
+      return;
+    }
+
+    let idx = this.flowOverlayStepIdx >= 0 && this.flowOverlayStepIdx < resolved.drawnSteps.length - 1
+      ? this.flowOverlayStepIdx
+      : 0;
+    const tick = () => {
+      this.flowOverlayStepIdx = idx;
+      const step = resolved.drawnSteps[idx]!;
+      this.applyHighlightClasses();
+      this.renderOverlayBar();
+      this.announce(`Flow step ${step.position} of ${resolved.total}: ${step.identifier}`);
+      idx++;
+      if (idx >= resolved.drawnSteps.length) {
+        this.flowOverlayTimer = null;
+        this.renderOverlayBar();
+        return;
+      }
+      this.flowOverlayTimer = setTimeout(tick, 900);
+    };
+    tick();
+  }
+
+  private renderOverlayBar(): void {
+    const show =
+      this.viewMode === 'architecture' &&
+      Boolean(this.currentSlice) &&
+      Boolean(this.blastOverlay || this.flowOverlay || this.timelineCommits);
+    this.overlayBarEl.classList.toggle('hidden', !show);
+    if (!show || !this.currentSlice) {
+      this.overlayBarEl.replaceChildren();
+      return;
+    }
+
+    const left = h('div', { class: 'ov-group' });
+    const right = h('div', { class: 'ov-group' });
+
+    if (this.blastOverlay) {
+      const r = resolveBlastOverlay(this.currentSlice, this.blastOverlay);
+      left.append(
+        h('span', { class: 'ov-pill kind-blast' }, r.label),
+        h('span', { class: 'ov-text' }, `${r.directCount} direct · ${r.transitiveCount} transitive${r.riskIds.size > 0 ? ` · ${r.riskIds.size} risk` : ''}`),
+        h('span', { class: 'ov-swatch sw-focus' }, 'Focus'),
+        h('span', { class: 'ov-swatch sw-d1' }, '1 hop'),
+        h('span', { class: 'ov-swatch sw-d2' }, '2 hops'),
+        h('span', { class: 'ov-swatch sw-d3' }, '3 hops')
+      );
+    } else if (this.flowOverlay) {
+      const r = resolveFlowOverlay(this.currentSlice, this.flowOverlay);
+      const isPlaying = Boolean(this.flowOverlayTimer);
+      const playBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-play' }, isPlaying ? 'Stop' : 'Play');
+      playBtn.addEventListener('click', () => this.toggleFlowOverlayPlay(r));
+      const prevBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-prev', 'aria-label': 'Previous flow step' }, '‹');
+      const nextBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-next', 'aria-label': 'Next flow step' }, '›');
+      prevBtn.addEventListener('click', () => {
+        this.stopFlowOverlayPlay();
+        if (r.drawnSteps.length === 0) return;
+        this.flowOverlayStepIdx = this.flowOverlayStepIdx <= 0 ? r.drawnSteps.length - 1 : this.flowOverlayStepIdx - 1;
+        this.applyHighlightClasses();
+        this.renderOverlayBar();
+      });
+      nextBtn.addEventListener('click', () => {
+        this.stopFlowOverlayPlay();
+        if (r.drawnSteps.length === 0) return;
+        this.flowOverlayStepIdx = this.flowOverlayStepIdx >= r.drawnSteps.length - 1 ? 0 : this.flowOverlayStepIdx + 1;
+        this.applyHighlightClasses();
+        this.renderOverlayBar();
+      });
+      const activeStep = this.flowOverlayStepIdx >= 0 ? r.drawnSteps[this.flowOverlayStepIdx] : null;
+      const statusTxt = activeStep
+        ? `Step ${activeStep.position}/${r.total}: ${activeStep.identifier}`
+        : `${r.drawnSteps.length}/${r.total} steps drawn${r.unmatchedSteps.length > 0 ? ` (${r.unmatchedSteps.length} outside slice)` : ''}`;
+      left.append(
+        h('span', { class: 'ov-pill kind-flow' }, `Flow: ${r.route ?? r.entryPoint}`),
+        playBtn,
+        prevBtn,
+        nextBtn,
+        h('span', { class: 'ov-text', 'data-ov-status': 'flow' }, statusTxt)
+      );
+    } else if (this.timelineCommits) {
+      const commits = this.timelineCommits;
+      const maxIdx = Math.max(0, commits.length - 1);
+      const r = resolveTimelineWindow(this.currentSlice, commits, this.timelineFrom, this.timelineTo);
+
+      const fromInput = h('input', {
+        type: 'range',
+        class: 'ov-range',
+        min: '0',
+        max: String(maxIdx),
+        value: String(r.fromIndex),
+        'aria-label': 'Timeline window start commit',
+        'data-ov-input': 'timeline-from'
+      });
+      const toInput = h('input', {
+        type: 'range',
+        class: 'ov-range',
+        min: '0',
+        max: String(maxIdx),
+        value: String(r.toIndex),
+        'aria-label': 'Timeline window end commit',
+        'data-ov-input': 'timeline-to'
+      });
+      const statusSpan = h('span', { class: 'ov-text', 'data-ov-status': 'timeline' }, `${r.spanLabel} · ${r.drawnCount} ${r.drawnCount === 1 ? 'unit' : 'units'} drawn`);
+
+      const onScrub = () => {
+        const a = Number(fromInput.value);
+        const b = Number(toInput.value);
+        this.timelineFrom = Math.min(a, b);
+        this.timelineTo = Math.max(a, b);
+        const updated = resolveTimelineWindow(this.currentSlice!, commits, this.timelineFrom, this.timelineTo);
+        statusSpan.textContent = `${updated.spanLabel} · ${updated.drawnCount} ${updated.drawnCount === 1 ? 'unit' : 'units'} drawn`;
+        this.applyHighlightClasses();
+      };
+      fromInput.addEventListener('input', onScrub);
+      toInput.addEventListener('input', onScrub);
+
+      left.append(
+        h('span', { class: 'ov-pill kind-timeline' }, 'Timeline'),
+        fromInput,
+        toInput,
+        statusSpan
+      );
+    }
+
+    const clearBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'clear' }, 'Clear');
+    clearBtn.addEventListener('click', () => this.clearOverlays());
+    right.appendChild(clearBtn);
+
+    this.overlayBarEl.replaceChildren(left, right);
+  }
+
+  private slicePositionKey(slice: ArchSliceV1): string {
+    return `${slice.generation}:${slice.viewKind}:${slice.groupingMode}:${slice.scopeContainerId ?? slice.focusNodeId ?? 'root'}`;
+  }
+
+  private applyPersistedPositions(slice: ArchSliceV1, layout: LayoutResult): boolean {
+    const key = this.slicePositionKey(slice);
+    try {
+      const raw = localStorage.getItem(CanopyMapElement.POSITIONS_KEY);
+      if (!raw) return false;
+      const store = JSON.parse(raw) as { entries?: Record<string, Record<string, { x: number; y: number }>> };
+      const saved = store.entries?.[key];
+      if (!saved) return false;
+      let applied = false;
+      for (const n of layout.nodes) {
+        const pos = saved[n.id];
+        if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+          n.x = pos.x;
+          n.y = pos.y;
+          applied = true;
+        }
+      }
+      if (applied) {
+        this.recomputeEdgeEndpoints(layout);
+      }
+      return applied;
+    } catch {
+      return false;
+    }
+  }
+
+  private persistCurrentPositions(): void {
+    if (!this.currentSlice || !this.currentLayout) return;
+    const key = this.slicePositionKey(this.currentSlice);
+    const positions: Record<string, { x: number; y: number }> = {};
+    for (const n of this.currentLayout.nodes) {
+      positions[n.id] = { x: Math.round(n.x), y: Math.round(n.y) };
+    }
+    try {
+      const raw = localStorage.getItem(CanopyMapElement.POSITIONS_KEY);
+      const store: { order: string[]; entries: Record<string, Record<string, { x: number; y: number }>> } =
+        raw ? JSON.parse(raw) : { order: [], entries: {} };
+      store.entries[key] = positions;
+      store.order = [key, ...store.order.filter((k) => k !== key)];
+      while (store.order.length > CanopyMapElement.POSITIONS_KEPT) {
+        const evict = store.order.pop();
+        if (evict) delete store.entries[evict];
+      }
+      localStorage.setItem(CanopyMapElement.POSITIONS_KEY, JSON.stringify(store));
+    } catch {}
+  }
+
+  private recomputeEdgeEndpoints(layout: LayoutResult): void {
+    const byId = new Map(layout.nodes.map((n) => [n.id, n]));
+    for (const pe of layout.edges) {
+      const s = byId.get(pe.source);
+      const t = byId.get(pe.target);
+      if (!s || !t) continue;
+      const rightToLeft = s.x + s.width / 2 > t.x + t.width / 2;
+      const sx = rightToLeft ? s.x : s.x + s.width;
+      const sy = Math.round(s.y + s.height / 2);
+      const tx = rightToLeft ? t.x + t.width : t.x;
+      const ty = Math.round(t.y + t.height / 2);
+      const midX = Math.round((sx + tx) / 2);
+      pe.points = [
+        { x: sx, y: sy },
+        { x: midX, y: sy },
+        { x: midX, y: ty },
+        { x: tx, y: ty }
+      ];
+    }
+  }
+
+  private moveDraggedNode(nodeId: string, x: number, y: number): void {
+    if (!this.currentLayout) return;
+    const node = this.currentLayout.nodes.find((n) => n.id === nodeId);
+    if (!node) return;
+    node.x = x;
+    node.y = y;
+
+    const g = this.nodesG.querySelector<SVGGElement>(`.node-g[data-node-id="${CSS.escape(nodeId)}"]`);
+    g?.setAttribute('transform', `translate(${x}, ${y})`);
+
+    const byId = new Map(this.currentLayout.nodes.map((n) => [n.id, n]));
+    for (const pe of this.currentLayout.edges) {
+      if (pe.source !== nodeId && pe.target !== nodeId) continue;
+      const s = byId.get(pe.source);
+      const t = byId.get(pe.target);
+      if (!s || !t) continue;
+      const rightToLeft = s.x + s.width / 2 > t.x + t.width / 2;
+      const sx = rightToLeft ? s.x : s.x + s.width;
+      const sy = Math.round(s.y + s.height / 2);
+      const tx = rightToLeft ? t.x + t.width : t.x;
+      const ty = Math.round(t.y + t.height / 2);
+      const midX = Math.round((sx + tx) / 2);
+      pe.points = [
+        { x: sx, y: sy },
+        { x: midX, y: sy },
+        { x: midX, y: ty },
+        { x: tx, y: ty }
+      ];
+      const d = `M ${sx} ${sy} L ${midX} ${sy} L ${midX} ${ty} L ${tx} ${ty}`;
+      const eg = this.edgesG.querySelector<SVGGElement>(`.edge-g[data-edge-id="${CSS.escape(pe.id)}"]`);
+      if (eg) {
+        for (const p of eg.querySelectorAll<SVGPathElement>('path')) p.setAttribute('d', d);
+      }
+      const lg = this.edgeLabelsG.querySelector<SVGGElement>(`.edge-lbl-g[data-edge-id="${CSS.escape(pe.id)}"]`);
+      if (lg) {
+        const lx = midX;
+        const ly = Math.round((sy + ty) / 2);
+        const rect = lg.querySelector('rect');
+        const txt = lg.querySelector('text');
+        const w = Number(rect?.getAttribute('width') || 60);
+        rect?.setAttribute('x', String(lx - w / 2));
+        rect?.setAttribute('y', String(ly - 8));
+        txt?.setAttribute('x', String(lx));
+        txt?.setAttribute('y', String(ly + 3));
+      }
+    }
+  }
+
+  private focusNodesInViewport(nodeIds: string[]): void {
+    if (!this.currentLayout || nodeIds.length === 0) return;
+    const idSet = new Set(nodeIds);
+    const targets = this.currentLayout.nodes.filter((n) => idSet.has(n.id));
+    if (targets.length === 0) return;
+
+    const rect = this.svgScene.getBoundingClientRect();
+    const vw = rect.width || 800;
+    const vh = rect.height || 500;
+    const hudH = this.hudTopEl?.offsetHeight || 32;
+    const padX = vw < 500 ? 24 : 48;
+    const padTop = Math.min(Math.max(54, hudH + 24), Math.floor(vh * 0.4));
+    const padBottom = 48;
+    const availH = Math.max(120, vh - padTop - padBottom);
+
+    const minX = Math.min(...targets.map((n) => n.x)) - 48;
+    const minY = Math.min(...targets.map((n) => n.y)) - 36;
+    const maxX = Math.max(...targets.map((n) => n.x + n.width)) + 48;
+    const maxY = Math.max(...targets.map((n) => n.y + n.height)) + 36;
+    const bw = Math.max(180, maxX - minX);
+    const bh = Math.max(120, maxY - minY);
+
+    const targetScale = Math.min(1.12, Math.max(CanopyMapElement.READABLE_ZOOM, Math.min((vw - padX * 2) / bw, availH / bh)));
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    this.cam.scale = targetScale;
+    this.cam.x = Math.round(vw / 2 - cx * targetScale);
+    this.cam.y = Math.round(padTop + availH / 2 - cy * targetScale);
+    this.scheduleCamera();
+  }
+
+  private fitSmart(): void {
+    if (this.viewMode === 'architecture' && this.currentSlice && this.currentLayout) {
+      const smartFocusIds = this.defaultFocusNodeIds(this.currentSlice, this.currentLayout);
+      this.fitToViewport({ allowShrink: smartFocusIds.length === 0, focusNodeIds: smartFocusIds });
+    } else {
+      this.fitToViewport({ allowShrink: true });
+    }
+  }
+
+  fitToViewport(opts?: { allowShrink?: boolean; focusNodeIds?: string[] }): void {
     const rect = this.svgScene.getBoundingClientRect();
     const vw = rect.width || 800;
     const vh = rect.height || 500;
@@ -3075,8 +3789,19 @@ export class CanopyMapElement extends HTMLElement {
     const padTop = Math.min(Math.max(48, hudH + 20), Math.floor(vh * 0.4));
     const padBottom = 42;
     const availH = Math.max(120, vh - padTop - padBottom);
-    const scale = Math.min(1.15, (vw - padX * 2) / this.sceneBounds.width, availH / this.sceneBounds.height);
-    this.cam.scale = Math.max(0.1, scale);
+    const fullScale = Math.min(1.15, (vw - padX * 2) / this.sceneBounds.width, availH / this.sceneBounds.height);
+
+    // Enforce readable zoom floor centered on focus/diff/overlay on dense scenes,
+    // while keeping small focused slices (<= 14 cards) whole whenever fullScale >= 0.62
+    const allowShrink = opts?.allowShrink ?? true;
+    const nodeCount = this.currentSlice?.nodes.length ?? 0;
+    const shrinkFloor = nodeCount <= 14 ? 0.62 : CanopyMapElement.READABLE_ZOOM;
+    if (!allowShrink && fullScale < shrinkFloor && opts?.focusNodeIds && opts.focusNodeIds.length > 0) {
+      this.focusNodesInViewport(opts.focusNodeIds);
+      return;
+    }
+
+    this.cam.scale = Math.max(0.1, fullScale);
     this.cam.x = Math.round((vw - this.sceneBounds.width * this.cam.scale) / 2);
     this.cam.y = Math.round(padTop + (availH - this.sceneBounds.height * this.cam.scale) / 2);
     this.scheduleCamera();

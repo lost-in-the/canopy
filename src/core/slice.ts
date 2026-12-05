@@ -33,6 +33,8 @@ export interface ContainerOptions {
   maxNodes?: number;
   maxEdges?: number;
   includeRemoved?: boolean;
+  /** When true and the container has diff changes, focus on changed units + their 1-hop neighbors. */
+  diffFocus?: boolean;
 }
 
 export interface NeighborhoodOptions {
@@ -309,7 +311,27 @@ export class GraphIndex {
           compareCodePoints(a.identifier, b.identifier)
       );
 
-    const retained = members.slice(0, maxNodes);
+    const diffCoreIds = new Set<string>();
+    for (const m of members) {
+      if (m.status === 'proposed' || m.status === 'modified' || m.status === 'removed' || diffTouched.has(m.id)) {
+        diffCoreIds.add(m.id);
+      }
+    }
+
+    const useDiffFocus = Boolean(opts.diffFocus && diffCoreIds.size > 0);
+    let candidateMembers = members;
+    if (useDiffFocus) {
+      const memberIdSet = new Set(members.map((m) => m.id));
+      const oneHopIds = new Set<string>();
+      for (const e of this.graph.edges) {
+        if (!includeRemoved && e.status === 'removed') continue;
+        if (diffCoreIds.has(e.source) && memberIdSet.has(e.target)) oneHopIds.add(e.target);
+        if (diffCoreIds.has(e.target) && memberIdSet.has(e.source)) oneHopIds.add(e.source);
+      }
+      candidateMembers = members.filter((m) => diffCoreIds.has(m.id) || oneHopIds.has(m.id));
+    }
+
+    const retained = candidateMembers.slice(0, maxNodes);
     const omittedMembers = members.length - retained.length;
     const retainedSet = new Set(retained.map((n) => n.id));
 
@@ -328,7 +350,7 @@ export class GraphIndex {
     }));
 
     const edges: SliceEdge[] = [];
-    const extProxies = new Map<string, { id: string; label: string; count: number; hasDiff: boolean }>();
+    const extProxies = new Map<string, { id: string; label: string; count: number; hasDiff: boolean; touchesCore: boolean }>();
     const extBundles = new Map<string, { source: string; target: string; weight: number; asyncCount: number }>();
     const extDiffEdges: SliceEdge[] = [];
     let omittedEdges = 0;
@@ -374,11 +396,12 @@ export class GraphIndex {
         const proxyId = syntheticGroupId(mode, extGroup);
         let proxy = extProxies.get(proxyId);
         if (!proxy) {
-          proxy = { id: proxyId, label: extGroup, count: 0, hasDiff: false };
+          proxy = { id: proxyId, label: extGroup, count: 0, hasDiff: false, touchesCore: false };
           extProxies.set(proxyId, proxy);
         }
         proxy.count++;
         if (isDiffEdge) proxy.hasDiff = true;
+        if (diffCoreIds.has(inSrc ? e.source : e.target)) proxy.touchesCore = true;
 
         const bSrc = inSrc ? e.source : proxyId;
         const bTgt = inSrc ? proxyId : e.target;
@@ -406,8 +429,9 @@ export class GraphIndex {
     }
 
     const topProxies = [...extProxies.values()]
+      .filter((p) => !useDiffFocus || p.hasDiff)
       .sort((a, b) => Number(b.hasDiff) - Number(a.hasDiff) || b.count - a.count || compareCodePoints(a.label, b.label))
-      .slice(0, 6);
+      .slice(0, useDiffFocus ? 3 : 6);
     const proxySet = new Set(topProxies.map((p) => p.id));
     for (const p of topProxies) {
       nodes.push({
@@ -458,7 +482,11 @@ export class GraphIndex {
         visibleEdges: edges.length,
         omittedNodes: omittedMembers,
         omittedEdges,
-        reason: omittedMembers > 0 ? `Showing top ${retained.length} of ${members.length} units in ${opts.containerName}` : undefined
+        reason: useDiffFocus && omittedMembers > 0
+          ? `Diff focus: showing ${retained.length} of ${members.length} units in ${opts.containerName} (changed + 1-hop)`
+          : omittedMembers > 0
+            ? `Showing top ${retained.length} of ${members.length} units in ${opts.containerName}`
+            : undefined
       }
     };
   }

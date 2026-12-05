@@ -17,9 +17,10 @@ Canopy turns large codebase graphs (from [`lost-in-the/woods`](https://github.co
   - **Wire-aware edge-label placement** (`placeEdgeLabelsDeterministically`) uses exact Liang-Barsky segment-vs-box checks so labels never overlap cards, other labels, or unrelated vertical wires.
   - **Semantic confluent hub buses** (`buildConfluentHubBuses`) collapse repeated fan-in/fan-out edges (`code_reference ×12`, `belongs_to ×10`) into one clean collector spine, one arrowhead, and individually inspectable member stubs — while keeping atypical and diff (`proposed` / `removed`) edges separate.
   - **Balanced 2-wing star layouts** split high-degree unidirectional hubs cleanly around the centered hub card, keeping fit-to-viewport text readable.
-  - **Circuit-style crossing halos**, purple active arrowheads, zoom-adaptive label LOD (`data-lod`), 75 ms hover grace, click-to-pin wires/buses, and Outline keyboard focus sync.
+  - **Circuit-style crossing halos**, purple active arrowheads, zoom-adaptive label LOD (`data-lod`), readable zoom floor (`>= 0.75×` on dense views), 75 ms hover grace, click-to-pin wires/buses, card drag with generation-keyed layout persistence, and Outline keyboard focus sync.
+- **`woods-map` graph overlays native:** First-class **Blast Radius** (focus, 1–3 hop distance rings, risk badges), **Flow Overlay** (step-by-step playback over the architecture graph), and **Commit Timeline Scrubber** (dual-range commit window tinting) with zero-glue adapters (`fromWoodsMapBlastOverlay`, `fromWoodsMapFlowOverlay`, `fromWoodsMapTimelineOverlay`).
 - **Strict CSP & Trusted Types native:** Zero `innerHTML`, zero inline `style=""` attributes, zero `blob:` workers or images. Verified in headless Chromium under `require-trusted-types-for 'script'` and `WoodsMap::ContentSecurityPolicy`, with automatic `grid-fallback` resilience if `worker-src 'none'`.
-- **Multi-view & proposal-ready:** Architecture, Branching Flow (with constant-cruise wave playback & scenario toggles), Sequence, State Machine, and an interactive **`Propose` (`arch.diff.v1`)** editor with undo/redo and snapshot verification (`verifyDiff`).
+- **Multi-view & proposal-ready:** Architecture (with **Diff Focus** changed + 1-hop isolation and unchanged dimming), Branching Flow (with constant-cruise wave playback & scenario toggles), Sequence, State Machine, and an interactive **`Propose` (`arch.diff.v1`)** editor with click-to-focus operations, undo/redo, and snapshot verification (`verifyDiff`).
 - **Accessible & themeable:** Dark, light (`data-theme="light"`), color-vision-deficiency (`data-cvd="on"`), and `forced-colors` support, plus a roving single-tab-stop ARIA Outline (`role="tree"`).
 
 ---
@@ -31,10 +32,15 @@ Canopy turns large codebase graphs (from [`lost-in-the/woods`](https://github.co
 
 ![Stacked confluent hub buses on Entity001 in Thicket Rails 8](docs/images/thicket-entity001-bus.png)
 
-### Interactive `as-is` → `to-be` Proposal Editor (`arch.diff.v1`)
-Draft architectural refactors directly on the canvas (add/rename/move/remove nodes, rewire edges to async queues, attach rationale notes), switch between `As-Is`, `Diff`, and `To-Be`, and export PR Markdown, Mermaid, Agent Diff JSON, standalone SVG, or PNG.
+### Interactive `as-is` → `to-be` Proposal Editor (`arch.diff.v1`) & Diff Focus
+Diff Focus isolates changed units plus their 1-hop neighbors and gently dims unchanged context (with one-click `Show all 36` toggle), so `FlowService051 → + FlowEventBus → Entity052` reads clearly beside the click-to-focus Proposal ledger.
 
 ![Interactive Proposal editor showing FlowEventBus diff in Entity052](docs/images/thicket-entity052-diff.png)
+
+### `woods-map` Graph Overlays (Blast Radius, Flow Playback, Commit Timeline)
+Overlay impact distance rings (`Focus`, `1 hop`, `2 hops`, `3 hops`, `Risk`), step through a `GraphFlow` directly on the architecture canvas, or scrub a `GraphTimeline` commit window to tint touched units.
+
+![Blast Radius overlay on Entity052 in Thicket Rails 8](docs/images/thicket-entity052-blast.png)
 
 ### Branching Flow with Detached Async Swimlanes
 Trace synchronous calls, `after_commit` forks (`FORK ×2`), conditional scenario branches (`notify?=true` vs. `notify?=false`), and unordered background jobs across five left-to-right swimlanes with step-by-step playback.

@@ -90,7 +90,8 @@ self.onmessage = (ev: MessageEvent) => {
           containerName: payload.containerName,
           maxNodes: payload.maxNodes,
           maxEdges: payload.maxEdges,
-          includeRemoved: payload.includeRemoved
+          includeRemoved: payload.includeRemoved,
+          diffFocus: payload.diffFocus
         });
         self.postMessage({ reqId, ok: true, result: { slice, notes: diffNotes } });
         break;

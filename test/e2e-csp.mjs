@@ -419,6 +419,45 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       };
     });
 
+    // v1.3 WoodsMap overlays (Blast, Flow Overlay, Timeline Scrubber) & Diff Focus check
+    const overlayCheck = await page.evaluate(async () => {
+      const map = document.querySelector('canopy-map');
+      const sr = map.shadowRoot;
+      map.setEditMode(false);
+      await map.setView('architecture');
+      await map.drillIntoContainer('Telemetry');
+      const diffFocusCards = sr.querySelectorAll('.node-g').length;
+
+      map.setBlastOverlay({
+        label: 'Blast · Telemetry::Reading',
+        focus: [['Telemetry::Reading', 'model']],
+        affected: [{ identifier: 'Telemetry::ReadingLoggedEvent', type: 'queue', distance: 1 }]
+      });
+      const blastFocusCount = sr.querySelectorAll('.node-g.ov-focus').length;
+      const blastD1Count = sr.querySelectorAll('.node-g.ov-blast-1').length;
+
+      map.setFlowOverlay({
+        entryPoint: 'ReadingsController#create',
+        total: 2,
+        steps: [
+          { position: 1, identifier: 'Telemetry::Reading', type: 'model', from: null, to: null },
+          { position: 2, identifier: 'Telemetry::ReadingLoggedEvent', type: 'queue', from: ['Telemetry::Reading', 'model'], to: ['Telemetry::ReadingLoggedEvent', 'queue'] }
+        ]
+      });
+      sr.querySelector('[data-ov-action="flow-next"]')?.click();
+      const flowCurCount = sr.querySelectorAll('.node-g.ov-flow-cur').length;
+
+      map.setTimelineOverlay([
+        { sha: 'abcdef12', date: '2026-12-01', message: 'Add event', units: [['Telemetry::Reading', 'model']] },
+        { sha: 'bcdef123', date: '2026-12-04', message: 'Wire queue', units: [['Telemetry::ReadingLoggedEvent', 'queue']] }
+      ], { from: 0, to: 1 });
+      const timelineHitCount = sr.querySelectorAll('.node-g.ov-timeline').length;
+
+      map.clearOverlays();
+      const overlayBarHiddenAfterClear = sr.querySelector('.overlay-bar')?.classList.contains('hidden') ?? false;
+      return { diffFocusCards, blastFocusCount, blastD1Count, flowCurCount, timelineHitCount, overlayBarHiddenAfterClear };
+    });
+
     // Save a dedicated v1.2 editor screenshot when requested, then restore Flow shot if requested
     if (screenshotPath && query.includes('shot=flow')) {
       await page.screenshot({ path: resolve(distDir, 'e2e-editor-preview.png') });
@@ -434,7 +473,7 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
     if (screenshotPath) {
       await page.screenshot({ path: screenshotPath });
     }
-    return { label, consoleErrors, result, ariaCheck, editorCheck };
+    return { label, consoleErrors, result, ariaCheck, editorCheck, overlayCheck };
   } finally {
     await page.close();
     server.close();
@@ -476,6 +515,7 @@ try {
   console.log('   Console errors:', strictTT.consoleErrors.length, strictTT.consoleErrors);
   console.log('   ARIA Shadow DOM keyboard check:', JSON.stringify(strictTT.ariaCheck));
   console.log('   v1.2 Interactive Editor check:', JSON.stringify(strictTT.editorCheck));
+  console.log('   v1.3 Overlays & Diff Focus check:', JSON.stringify(strictTT.overlayCheck));
   console.log('   Metrics:', JSON.stringify(strictTT.result, null, 2));
 
   console.log('\n2)', blockedRes.label);
@@ -515,6 +555,12 @@ try {
     strictTT.editorCheck.diffEvents >= 3 &&
     strictTT.editorCheck.expandWorks &&
     strictTT.editorCheck.zoomPreserved &&
+    strictTT.overlayCheck.diffFocusCards > 0 &&
+    strictTT.overlayCheck.blastFocusCount === 1 &&
+    strictTT.overlayCheck.blastD1Count === 1 &&
+    strictTT.overlayCheck.flowCurCount === 1 &&
+    strictTT.overlayCheck.timelineHitCount === 2 &&
+    strictTT.overlayCheck.overlayBarHiddenAfterClear &&
     blockedRes.result.overview.engine === 'grid-fallback' &&
     onlyWorkerViolations;
 

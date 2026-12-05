@@ -362,6 +362,53 @@ export interface PathResult {
   visitedCount: number;
 }
 
+// ---------- Graph Overlays (woods-map Blast / Flow / Timeline parity) ----------
+
+export type TypedUnitRef = string | readonly [identifier: string, type?: string];
+
+export interface ArchBlastAffected {
+  id?: string;
+  identifier?: string;
+  type?: string;
+  distance: 1 | 2 | 3;
+  via?: string;
+  from?: string;
+  path?: string[];
+}
+
+export interface ArchBlastOverlay {
+  label?: string;
+  focus: TypedUnitRef[];
+  affected: ArchBlastAffected[];
+  riskIds?: TypedUnitRef[];
+  changedIds?: TypedUnitRef[];
+}
+
+export interface ArchFlowOverlayStep {
+  position: number;
+  id?: string;
+  identifier: string;
+  type?: string;
+  from?: readonly [string, string] | string | null;
+  to?: readonly [string, string] | string | null;
+  operations?: string[];
+}
+
+export interface ArchFlowOverlay {
+  entryPoint: string;
+  route?: string;
+  total: number;
+  steps: ArchFlowOverlayStep[];
+}
+
+export interface ArchTimelineCommit {
+  sha: string;
+  date: string;
+  author?: string;
+  message: string;
+  units: TypedUnitRef[];
+}
+
 export interface DataProvider {
   loadOverview(opts: {
     generation?: string;

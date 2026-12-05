@@ -388,7 +388,7 @@ export function buildConfluentHubBuses(
     const tDeg = totalDeg.get(e.target) ?? 0;
     const via = e.via || e.label || 'link';
 
-    if (tDeg >= minGroupSize && sDeg === 1) {
+    if (tDeg >= minGroupSize && sDeg <= 2) {
       const side: 'left' | 'right' = sBox.x + sBox.width <= tBox.x ? 'left' : 'right';
       const key = `${e.target}\0in\0${side}\0${via}\0${e.async ? 1 : 0}\0${status}`;
       let b = buckets.get(key);
@@ -397,7 +397,7 @@ export function buildConfluentHubBuses(
         buckets.set(key, b);
       }
       b.items.push({ edgeId: e.id, peerId: e.source, peerBox: sBox });
-    } else if (sDeg >= minGroupSize && tDeg === 1) {
+    } else if (sDeg >= minGroupSize && tDeg <= 2) {
       const side: 'left' | 'right' = tBox.x >= sBox.x + sBox.width ? 'right' : 'left';
       const key = `${e.source}\0out\0${side}\0${via}\0${e.async ? 1 : 0}\0${status}`;
       let b = buckets.get(key);
@@ -412,6 +412,7 @@ export function buildConfluentHubBuses(
   // Pre-collect eligible buckets so we know which non-bus edges share a (hub, side) and avoid port collisions
   const eligible: Array<[string, NonNullable<ReturnType<typeof buckets.get>>]> = [];
   const plannedConsumed = new Set<string>();
+  const usedSpines: Array<{ x: number; y1: number; y2: number }> = [];
   for (const [key, b] of [...buckets.entries()].sort((x, y) => compareCodePoints(x[0], y[0]))) {
     if (b.items.length < minGroupSize) continue;
     const hub = nodeMap.get(b.hubId);
@@ -422,6 +423,22 @@ export function buildConfluentHubBuses(
       : Math.min(...b.items.map((it) => it.peerBox.x));
     const corridorInner = isLeft ? hub.x : hub.x + hub.width;
     if (Math.abs(corridorInner - corridorOuter) < 72) continue;
+    // Skip bundling if an unrelated card sits inside the corridor between peers and hub
+    const minX = Math.min(corridorOuter, corridorInner) + 4;
+    const maxX = Math.max(corridorOuter, corridorInner) - 4;
+    const peerIds = new Set(b.items.map((it) => it.peerId));
+    const ys = b.items.map((it) => it.peerBox.y + it.peerBox.height / 2);
+    const minY = Math.min(...ys, hub.y + hub.height / 2);
+    const maxY = Math.max(...ys, hub.y + hub.height / 2);
+    let corridorBlocked = false;
+    for (const n of nodes) {
+      if (n.id === b.hubId || peerIds.has(n.id)) continue;
+      if (n.x < maxX && n.x + n.width > minX && n.y < maxY && n.y + n.height > minY) {
+        corridorBlocked = true;
+        break;
+      }
+    }
+    if (corridorBlocked) continue;
     eligible.push([key, b]);
     for (const it of b.items) plannedConsumed.add(it.edgeId);
   }
@@ -460,10 +477,21 @@ export function buildConfluentHubBuses(
     const corridorInner = isLeft ? hub.x : hub.x + hub.width;
     const gap = Math.abs(corridorInner - corridorOuter);
 
-    // Place collector spine cleanly closer to the peer stubs, leaving >= 90px open trunk for the bus label!
-    const spineX = isLeft
+    // Place collector spine cleanly closer to the peer stubs, staggering X if another bus spine overlaps vertically
+    let spineX = isLeft
       ? Math.round(corridorOuter + Math.min(36, gap * 0.25))
       : Math.round(corridorOuter - Math.min(36, gap * 0.25));
+    const itemYs = b.items.map((it) => it.peerBox.y + it.peerBox.height / 2);
+    const spanY1 = Math.min(...itemYs, hub.y + hub.height / 2);
+    const spanY2 = Math.max(...itemYs, hub.y + hub.height / 2);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const collidesSpine = usedSpines.some(
+        (s) => Math.abs(s.x - spineX) < 12 && s.y1 <= spanY2 && s.y2 >= spanY1
+      );
+      if (!collidesSpine) break;
+      spineX += isLeft ? 14 : -14;
+    }
+    usedSpines.push({ x: spineX, y1: spanY1, y2: spanY2 });
 
     const sideKey = `${b.hubId}:${b.side}`;
     const usedYs = occupiedPorts.get(sideKey) ?? [];

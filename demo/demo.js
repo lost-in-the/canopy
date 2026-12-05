@@ -1,13 +1,23 @@
-import { canopyEdgeId, canopyNodeId, fromWoodsExport, WOODS_MAP_ID_OPTIONS } from '/assets/canopy.esm.js';
+import {
+  canopyEdgeId,
+  canopyNodeId,
+  fromWoodsExport,
+  fromWoodsMapBlastOverlay,
+  fromWoodsMapFlowOverlay,
+  fromWoodsMapTimelineOverlay,
+  WOODS_MAP_ID_OPTIONS
+} from '/assets/canopy.esm.js';
 
 const map = document.getElementById('canopy');
 const cspPill = document.getElementById('csp-pill');
 const cspText = document.getElementById('csp-text');
 const quickJumps = document.getElementById('quick-jumps');
+const overlayControls = document.getElementById('overlay-controls');
 const btnTheme = document.getElementById('btn-theme');
 const btnCvd = document.getElementById('btn-cvd');
 const datasetBtns = [...document.querySelectorAll('[data-dataset]')];
 const jumpBtns = [...document.querySelectorAll('[data-jump]')];
+const overlayBtns = [...document.querySelectorAll('[data-overlay]')];
 
 let cspViolations = 0;
 document.addEventListener('securitypolicyviolation', (ev) => {
@@ -320,17 +330,19 @@ function buildSyntheticMonolith(targetUnits, title) {
 }
 
 let activeDataset = 'thicket';
+let activeOverlay = null;
 const cache = new Map();
 
 function syncQuickJumpLabels(name) {
   quickJumps.classList.toggle('hidden', name === 'self');
+  overlayControls.classList.toggle('hidden', name !== 'thicket');
   const btnDiff = quickJumps.querySelector('[data-jump="diff"]');
   const btnEntity = quickJumps.querySelector('[data-jump="entity-hub"]');
   const btnHub = quickJumps.querySelector('[data-jump="hub"]');
   if (name === 'thicket') {
     if (btnDiff) btnDiff.textContent = 'Entity052 (diff)';
     if (btnEntity) btnEntity.classList.remove('hidden');
-    if (btnHub) btnHub.textContent = 'AppRecord Hub';
+    if (btnHub) btnHub.textContent = 'AppRecord';
   } else {
     if (btnDiff) btnDiff.textContent = 'Telemetry (diff)';
     if (btnEntity) btnEntity.classList.add('hidden');
@@ -338,8 +350,54 @@ function syncQuickJumpLabels(name) {
   }
 }
 
+function syncOverlayButtons() {
+  for (const b of overlayBtns) {
+    b.setAttribute('aria-pressed', String(b.dataset.overlay === activeOverlay));
+  }
+}
+
+function buildThicketOverlays() {
+  const blast = fromWoodsMapBlastOverlay({
+    label: 'Blast radius · Entity052',
+    focus: [['Entity052', 'model']],
+    affected: [
+      { identifier: 'FlowService051', type: 'service', distance: 1, via: 'code_reference' },
+      { identifier: 'table:entities_052', type: 'database_table', distance: 1, via: 'table' },
+      { identifier: 'Flows011Controller', type: 'controller', distance: 2, via: 'code_reference' },
+      { identifier: 'Flows021Controller', type: 'controller', distance: 2, via: 'code_reference' },
+      { identifier: 'Flows001Controller', type: 'controller', distance: 2, via: 'code_reference' },
+      { identifier: 'FlowJob001', type: 'job', distance: 2, via: 'code_reference' }
+    ],
+    risk: [['FlowService051', 'service']]
+  });
+
+  const flow = fromWoodsMapFlowOverlay({
+    entry_point: 'Flows011Controller#flow_051',
+    route: 'POST /flows/051',
+    total: 4,
+    steps: [
+      { position: 1, identifier: 'Flows011Controller', type: 'controller', from: null, to: null },
+      { position: 2, identifier: 'FlowService051', type: 'service', from: ['Flows011Controller', 'controller'], to: ['FlowService051', 'service'] },
+      { position: 3, identifier: 'Entity052', type: 'model', from: ['FlowService051', 'service'], to: ['Entity052', 'model'] },
+      { position: 4, identifier: 'FlowJob001', type: 'job', from: ['FlowService051', 'service'], to: ['FlowJob001', 'job'] }
+    ]
+  });
+
+  const timeline = fromWoodsMapTimelineOverlay([
+    { sha: 'a1b2c3d4', date: '2026-11-26', author: 'dev', message: 'Add Entity052 score index', units: [['Entity052', 'model'], ['table:entities_052', 'database_table']] },
+    { sha: 'b2c3d4e5', date: '2026-11-29', author: 'dev', message: 'Route Flows011Controller through FlowService051', units: [['Flows011Controller', 'controller'], ['FlowService051', 'service']] },
+    { sha: 'c3d4e5f6', date: '2026-12-01', author: 'dev', message: 'Enqueue FlowJob001 after score update', units: [['FlowService051', 'service'], ['FlowJob001', 'job']] },
+    { sha: 'd4e5f6a7', date: '2026-12-04', author: 'dev', message: 'Extract FlowEventBus queue proposal', units: [['FlowService051', 'service'], ['FlowEventBus', 'queue'], ['Entity052', 'model']] }
+  ]);
+
+  return { blast, flow, timeline };
+}
+
 async function loadDataset(name) {
   activeDataset = name;
+  activeOverlay = null;
+  syncOverlayButtons();
+  map.clearOverlays();
   for (const b of datasetBtns) {
     b.setAttribute('aria-pressed', String(b.dataset.dataset === name));
   }
@@ -388,6 +446,9 @@ for (const btn of datasetBtns) {
 for (const btn of jumpBtns) {
   btn.addEventListener('click', async () => {
     if (activeDataset === 'self') return;
+    activeOverlay = null;
+    syncOverlayButtons();
+    map.clearOverlays();
     await map.setView('architecture');
     if (btn.dataset.jump === 'overview') {
       await map.loadOverview();
@@ -404,6 +465,29 @@ for (const btn of jumpBtns) {
     } else if (btn.dataset.jump === 'hub') {
       await map.focusNeighborhood(canopyNodeId('FieldStation', 'model'));
     }
+  });
+}
+
+for (const btn of overlayBtns) {
+  btn.addEventListener('click', async () => {
+    if (activeDataset !== 'thicket') return;
+    const kind = btn.dataset.overlay;
+    if (activeOverlay === kind) {
+      activeOverlay = null;
+      syncOverlayButtons();
+      map.clearOverlays();
+      return;
+    }
+    activeOverlay = kind;
+    syncOverlayButtons();
+    await map.setView('architecture');
+    if (map.activeSlice?.scopeContainerId !== 'syn:grp:domainCluster:Entity052') {
+      await map.drillIntoContainer('Entity052');
+    }
+    const overlays = buildThicketOverlays();
+    if (kind === 'blast') map.setBlastOverlay(overlays.blast);
+    else if (kind === 'flow') map.setFlowOverlay(overlays.flow);
+    else if (kind === 'timeline') map.setTimelineOverlay(overlays.timeline, { from: 1, to: 3 });
   });
 }
 

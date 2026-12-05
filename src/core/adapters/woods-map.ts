@@ -1,15 +1,20 @@
 import { canopyEdgeId, canopyNodeId, type IdEncodingOptions } from '../ids.ts';
 import type { GraphIndex } from '../slice.ts';
 import type {
+  ArchBlastAffected,
+  ArchBlastOverlay,
   ArchEdge,
+  ArchFlowOverlay,
   ArchGraphV1,
   ArchNode,
   ArchSliceV1,
+  ArchTimelineCommit,
   DataProvider,
   GroupingMode,
   PathResult,
   SliceEdge,
   SliceNode,
+  TypedUnitRef,
   UnloadedStub
 } from '../types.ts';
 
@@ -763,4 +768,99 @@ export function createWoodsMapDataProvider(opts: WoodsMapDataProviderOptions): D
       throw new Error('WoodsMap server does not expose a JSON shortest-path endpoint — pass fallbackIndex.');
     }
   };
+}
+
+// ---------- WoodsMap Overlay Adapters (GraphFlow / GraphTimeline / BlastRadius) ----------
+
+export interface WoodsMapFlowOverlayPayload {
+  entry_point: string;
+  route?: string | null;
+  total?: number;
+  steps?: Array<{
+    position: number;
+    identifier: string;
+    type?: string;
+    from?: [string, string] | null;
+    to?: [string, string] | null;
+    operations?: string[];
+  }>;
+}
+
+export function fromWoodsMapFlowOverlay(raw: WoodsMapFlowOverlayPayload): ArchFlowOverlay {
+  const steps = (raw.steps ?? []).map((s, idx) => ({
+    position: typeof s.position === 'number' ? s.position : idx + 1,
+    identifier: s.identifier,
+    type: s.type,
+    from: s.from ?? null,
+    to: s.to ?? null,
+    operations: s.operations
+  }));
+  return {
+    entryPoint: raw.entry_point,
+    route: raw.route ?? undefined,
+    total: raw.total ?? steps.length,
+    steps
+  };
+}
+
+export interface WoodsMapBlastOverlayPayload {
+  label?: string;
+  focus?: Array<string | [string, string]>;
+  affected?: Array<{
+    identifier: string;
+    type?: string;
+    distance?: number;
+    via?: string;
+    from?: string;
+    path?: string[];
+  }>;
+  risk?: Array<string | [string, string]>;
+  changed?: Array<string | [string, string]>;
+}
+
+export function fromWoodsMapBlastOverlay(
+  raw: WoodsMapBlastOverlayPayload | Array<string | [string, string]>,
+  focus: TypedUnitRef[] = []
+): ArchBlastOverlay {
+  if (Array.isArray(raw)) {
+    const affected: ArchBlastAffected[] = raw.map((entry) =>
+      typeof entry === 'string'
+        ? { identifier: entry, distance: 1 }
+        : { identifier: entry[0], type: entry[1], distance: 1 }
+    );
+    return { focus, affected };
+  }
+  const affected: ArchBlastAffected[] = (raw.affected ?? []).map((a) => ({
+    identifier: a.identifier,
+    type: a.type,
+    distance: a.distance === 2 ? 2 : a.distance === 3 ? 3 : 1,
+    via: a.via,
+    from: a.from,
+    path: a.path
+  }));
+  return {
+    label: raw.label,
+    focus: (raw.focus ?? focus) as TypedUnitRef[],
+    affected,
+    riskIds: raw.risk as TypedUnitRef[] | undefined,
+    changedIds: raw.changed as TypedUnitRef[] | undefined
+  };
+}
+
+export interface WoodsMapTimelineCommitPayload {
+  sha: string;
+  date: string;
+  author?: string;
+  message: string;
+  units?: Array<string | [string, string]>;
+}
+
+export function fromWoodsMapTimelineOverlay(raw: WoodsMapTimelineCommitPayload[]): ArchTimelineCommit[] {
+  return raw.map((c) => ({
+    sha: c.sha,
+    date: c.date,
+    author: c.author,
+    message: c.message,
+    units: (c.units ?? []) as TypedUnitRef[]
+  }));
 }

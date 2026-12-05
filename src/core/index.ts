@@ -6,6 +6,7 @@ export * from './diff.ts';
 export * from './editor.ts';
 export * from './slice.ts';
 export * from './label-layout.ts';
+export * from './overlays.ts';
 export * from './flow.ts';
 export * from './exporters.ts';
 export * from './presets.ts';

@@ -4,7 +4,7 @@ cluster: core
 universe: live
 status: verified
 verified_at: 2026-12-05
-commit: a3a9b6f
+commit: ef62833
 entity: src/core/slice.ts
 description: Bounded deterministic ArchSliceV1 projection, hub containment, search, pathfinding, and diff-preserving container slicing
 ---
@@ -22,7 +22,8 @@ Sending thousands of nodes to ELK or SVG freezes the browser and creates unreada
 - Cursor encoding: `encodeContainerCursor()`, `decodeContainerCursor()` (`src/core/slice.ts:80-95`).
 - `GraphIndex` methods (`src/core/slice.ts:101`):
   - `sliceOverview()` — groups units by `domainCluster`, `package`, or `namespace` into `syn:grp:` cards + bundled cross-group edges.
-  - `sliceContainer()` — retains container units incident to `proposed`/`modified`/`removed` edges ahead of `maxNodes`, prioritizes diff edges ahead of `maxEdges`, preserves `hasDiff` external proxies, and emits explicit status-preserving cross-container diff edges.
+  - `sliceContainer()` — retains container units incident to `proposed`/`modified`/`removed` edges ahead of `maxNodes`, supports `diffFocus: true` (isolating changed units + 1-hop neighbors and `hasDiff` external proxies), prioritizes diff edges ahead of `maxEdges`, and emits explicit status-preserving cross-container diff edges.
+  - Graph overlays (`src/core/overlays.ts`): `resolveBlastOverlay()`, `resolveFlowOverlay()`, and `resolveTimelineWindow()` match typed `(identifier, type)` references from `woods-map` (`BlastRadius`, `GraphFlow`, `GraphTimeline`) onto the active `ArchSliceV1`.
   - `sliceNeighborhood()` & `expandHubBucket()` — automatic hub containment with paginated `hub:` cursors supporting `::` Ruby namespaces.
   - `searchUnits()` & `findShortestPath()` — deterministic code-point sorted search and BFS pathing.
 
@@ -48,5 +49,5 @@ Sending thousands of nodes to ELK or SVG freezes the browser and creates unreada
 
 ## See
 
-- Source: [src/core/slice.ts](../../../src/core/slice.ts)
+- Source: [src/core/slice.ts](../../../src/core/slice.ts), [src/core/overlays.ts](../../../src/core/overlays.ts)
 - Schema: [schemas/arch.slice.v1.schema.json](../../../schemas/arch.slice.v1.schema.json)

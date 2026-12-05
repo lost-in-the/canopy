@@ -23,7 +23,10 @@ import {
   draftUpdateNode,
   evaluateFlow,
   fromWoodsExport,
+  fromWoodsMapBlastOverlay,
+  fromWoodsMapFlowOverlay,
   fromWoodsMapNeighbourhood,
+  fromWoodsMapTimelineOverlay,
   fromWoodsPublishedGraph,
   GraphIndex,
   layoutFlowLanes,
@@ -31,7 +34,10 @@ import {
   layoutStateMachine,
   mermaidNodeId,
   placeEdgeLabelsDeterministically,
+  resolveBlastOverlay,
+  resolveFlowOverlay,
   resolveKindStyle,
+  resolveTimelineWindow,
   sanitizeMermaidId,
   toMarkdown,
   toMermaid,
@@ -822,5 +828,76 @@ describe('Deterministic zero-overlap edge-label placement', () => {
     expect(slice.nodes.some((n) => n.id === evId && n.status === 'proposed')).toBe(true);
     expect(slice.edges.some((e) => e.status === 'proposed' && e.source === readingId && e.target === evId)).toBe(true);
     expect(slice.edges.some((e) => e.status === 'removed' && e.source === readingId)).toBe(true);
+
+    // Diff focus mode isolates changed units + 1-hop neighbors and omits unrelated container noise
+    const focused = idx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Telemetry', diffFocus: true });
+    expect(focused.nodes.some((n) => n.id === readingId)).toBe(true);
+    expect(focused.nodes.some((n) => n.id === evId && n.status === 'proposed')).toBe(true);
+    expect(focused.nodes.length).toBeLessThan(10);
+    expect(focused.truncation.reason).toContain('Diff focus');
+  });
+
+  it('resolves woods-map Blast Radius, Flow Overlay, and Commit Timeline overlays accurately', () => {
+    const graph = fromWoodsExport({
+      generation: 'g_ov',
+      title: 'Overlay Test',
+      units: [
+        { identifier: 'Flows011Controller', type: 'controller', domain_cluster: 'Entity052' },
+        { identifier: 'FlowService051', type: 'service', domain_cluster: 'Entity052' },
+        { identifier: 'Entity052', type: 'model', domain_cluster: 'Entity052' },
+        { identifier: 'FlowJob001', type: 'job', domain_cluster: 'Entity052' },
+        { identifier: 'UnrelatedUnit', type: 'service', domain_cluster: 'Entity052' }
+      ],
+      edges: [
+        { from: 'Flows011Controller', from_type: 'controller', to: 'FlowService051', to_type: 'service', via: 'code_reference' },
+        { from: 'FlowService051', from_type: 'service', to: 'Entity052', to_type: 'model', via: 'code_reference' },
+        { from: 'FlowService051', from_type: 'service', to: 'FlowJob001', to_type: 'job', via: 'code_reference' }
+      ]
+    });
+    const idx = new GraphIndex(graph);
+    const slice = idx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Entity052' });
+
+    const blast = fromWoodsMapBlastOverlay({
+      label: 'Blast · Entity052',
+      focus: [['Entity052', 'model']],
+      affected: [
+        { identifier: 'FlowService051', type: 'service', distance: 1 },
+        { identifier: 'Flows011Controller', type: 'controller', distance: 2 }
+      ],
+      risk: [['FlowService051', 'service']]
+    });
+    const rBlast = resolveBlastOverlay(slice, blast);
+    expect(rBlast.focusIds.size).toBe(1);
+    expect(rBlast.directCount).toBe(1);
+    expect(rBlast.transitiveCount).toBe(1);
+    expect(rBlast.riskIds.size).toBe(1);
+    expect(rBlast.activeEdgeIds.size).toBe(2);
+
+    const flow = fromWoodsMapFlowOverlay({
+      entry_point: 'Flows011Controller#flow_051',
+      route: 'POST /flows/051',
+      total: 4,
+      steps: [
+        { position: 1, identifier: 'Flows011Controller', type: 'controller', from: null, to: null },
+        { position: 2, identifier: 'FlowService051', type: 'service', from: ['Flows011Controller', 'controller'], to: ['FlowService051', 'service'] },
+        { position: 3, identifier: 'Entity052', type: 'model', from: ['FlowService051', 'service'], to: ['Entity052', 'model'] },
+        { position: 4, identifier: 'MissingOutsideUnit', type: 'mailer', from: ['Entity052', 'model'], to: ['MissingOutsideUnit', 'mailer'] }
+      ]
+    });
+    const rFlow = resolveFlowOverlay(slice, flow);
+    expect(rFlow.drawnSteps).toHaveLength(3);
+    expect(rFlow.unmatchedSteps).toHaveLength(1);
+    expect(rFlow.drawnEdgeIds.size).toBe(2);
+
+    const commits = fromWoodsMapTimelineOverlay([
+      { sha: '11111111', date: '2026-11-28', message: 'Touch Entity052', units: [['Entity052', 'model']] },
+      { sha: '22222222', date: '2026-12-01', message: 'Touch FlowService051', units: [['FlowService051', 'service'], ['FlowJob001', 'job']] }
+    ]);
+    const rTimeSingle = resolveTimelineWindow(slice, commits, 0, 0);
+    expect(rTimeSingle.drawnCount).toBe(1);
+    expect(rTimeSingle.spanLabel).toContain('1111111');
+    const rTimeAll = resolveTimelineWindow(slice, commits, 0, 1);
+    expect(rTimeAll.drawnCount).toBe(3);
+    expect(rTimeAll.commitCount).toBe(2);
   });
 });

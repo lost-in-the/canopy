@@ -454,6 +454,172 @@ svg.scene.panning { cursor: grabbing; }
 .edge-lbl-g.highlighted .edge-lbl-bg { stroke: var(--c-select); fill: var(--c-surface); }
 .edge-lbl-g.highlighted .edge-lbl-txt { fill: var(--c-bright); font-weight: 600; }
 
+/* v1.3 Diff background de-emphasis (unchanged context steps back; hover lifts back to 1.0) */
+.node-g.diff-bg { opacity: 0.62; transition: opacity 0.14s ease; }
+.node-g.diff-bg:hover { opacity: 1; }
+.edge-g.diff-bg { opacity: 0.34; transition: opacity 0.14s ease; }
+.edge-g.diff-bg:hover { opacity: 1; }
+.edge-lbl-g.diff-bg { opacity: 0.38; transition: opacity 0.14s ease; }
+.edge-lbl-g.diff-bg:hover { opacity: 1; }
+
+/* v1.3 woods-map parity Overlays (Blast Radius, Flow Overlay, Commit Timeline) */
+.node-g.ov-dimmed { opacity: 0.22; }
+.edge-g.ov-dimmed { opacity: 0.14; }
+.edge-lbl-g.ov-dimmed { opacity: 0.14; }
+
+.node-g.ov-focus .card-rect {
+  stroke: var(--c-select);
+  stroke-width: 2.6;
+  fill: color-mix(in srgb, var(--c-select) 16%, var(--c-surface));
+}
+.node-g.ov-blast-1 .card-rect {
+  stroke: var(--c-risk);
+  stroke-width: 2.2;
+  fill: color-mix(in srgb, var(--c-risk) 15%, var(--c-surface));
+}
+.node-g.ov-blast-2 .card-rect {
+  stroke: var(--c-mod);
+  stroke-width: 1.9;
+  fill: color-mix(in srgb, var(--c-mod) 14%, var(--c-surface));
+}
+.node-g.ov-blast-3 .card-rect {
+  stroke: var(--c-link);
+  stroke-width: 1.6;
+  fill: color-mix(in srgb, var(--c-link) 11%, var(--c-surface));
+}
+.node-g.ov-risk .card-rect {
+  stroke: var(--c-risk);
+  stroke-width: 2.4;
+  stroke-dasharray: 5 3;
+}
+.node-g.ov-changed .card-rect,
+.node-g.ov-timeline .card-rect {
+  stroke: var(--c-mod);
+  stroke-width: 2.2;
+  fill: color-mix(in srgb, var(--c-mod) 17%, var(--c-surface));
+}
+.node-g.ov-flow .card-rect {
+  stroke: color-mix(in srgb, var(--c-link) 65%, var(--c-rule));
+  stroke-width: 1.75;
+  fill: color-mix(in srgb, var(--c-link) 8%, var(--c-surface));
+}
+.node-g.ov-flow-cur .card-rect {
+  stroke: var(--c-select);
+  stroke-width: 3.2;
+  fill: color-mix(in srgb, var(--c-select) 22%, var(--c-surface));
+}
+.edge-g.ov-blast .edge-path {
+  stroke: var(--c-mod);
+  stroke-width: 1.9;
+  opacity: 0.9;
+}
+.edge-g.ov-flow .edge-path {
+  stroke: var(--c-link);
+  stroke-width: 2.1;
+  opacity: 0.9;
+}
+.edge-g.ov-flow-cur .edge-path {
+  stroke: var(--c-select);
+  stroke-width: 3.2;
+  opacity: 1;
+}
+.edge-lbl-g.ov-blast .edge-lbl-bg {
+  stroke: var(--c-mod);
+  stroke-dasharray: none;
+  fill: var(--c-surface);
+}
+.edge-lbl-g.ov-blast .edge-lbl-txt { fill: var(--c-bright); }
+.edge-lbl-g.ov-flow .edge-lbl-bg {
+  stroke: var(--c-link);
+  stroke-dasharray: none;
+  fill: var(--c-surface);
+}
+.edge-lbl-g.ov-flow .edge-lbl-txt { fill: var(--c-bright); }
+
+/* Breadcrumb diff-focus toggle pill */
+.crumb-pill {
+  appearance: none;
+  background: color-mix(in srgb, var(--c-select) 14%, var(--c-bg));
+  border: 1px solid color-mix(in srgb, var(--c-select) 55%, var(--c-rule));
+  border-radius: 999px;
+  color: var(--c-bright);
+  font-family: var(--c-ff-ui);
+  font-size: 10.5px;
+  font-weight: 500;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+.crumb-pill:hover {
+  background: color-mix(in srgb, var(--c-select) 24%, var(--c-bg));
+}
+
+/* Overlay HUD Bar (Blast / Flow / Timeline) */
+.overlay-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--c-panel);
+  border: 1px solid var(--c-rule);
+  border-radius: 8px;
+  font-size: 11.5px;
+}
+.ov-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.ov-pill {
+  font-family: var(--c-ff-data);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--c-rule);
+}
+.ov-pill.kind-blast { color: var(--c-risk); border-color: color-mix(in srgb, var(--c-risk) 55%, var(--c-rule)); background: color-mix(in srgb, var(--c-risk) 12%, transparent); }
+.ov-pill.kind-flow { color: var(--c-link); border-color: color-mix(in srgb, var(--c-link) 55%, var(--c-rule)); background: color-mix(in srgb, var(--c-link) 12%, transparent); }
+.ov-pill.kind-timeline { color: var(--c-mod); border-color: color-mix(in srgb, var(--c-mod) 55%, var(--c-rule)); background: color-mix(in srgb, var(--c-mod) 14%, transparent); }
+.ov-text {
+  font-family: var(--c-ff-data);
+  font-size: 11px;
+  color: var(--c-text);
+}
+.ov-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10.5px;
+  color: var(--c-mut);
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--c-rule);
+}
+.ov-swatch.sw-focus { border-color: var(--c-select); color: var(--c-select); }
+.ov-swatch.sw-d1 { border-color: var(--c-risk); color: var(--c-risk); }
+.ov-swatch.sw-d2 { border-color: var(--c-mod); color: var(--c-mod); }
+.ov-swatch.sw-d3 { border-color: var(--c-link); color: var(--c-link); }
+.ov-btn {
+  appearance: none;
+  background: var(--c-bg);
+  border: 1px solid var(--c-rule);
+  border-radius: 5px;
+  color: var(--c-text);
+  font-family: var(--c-ff-ui);
+  font-size: 11px;
+  padding: 3px 8px;
+  cursor: pointer;
+}
+.ov-btn:hover { border-color: var(--c-select); color: var(--c-bright); }
+.ov-range {
+  width: 96px;
+  accent-color: var(--c-mod);
+  cursor: pointer;
+}
+
 .fork-badge { fill: var(--c-bg); stroke: var(--c-hot); stroke-width: 1.25; }
 .fork-text { font-family: var(--c-ff-data); font-size: 8.8px; font-weight: 700; fill: var(--c-hot); }
 
@@ -751,8 +917,9 @@ svg.scene.panning { cursor: grabbing; }
 .ed-ledger {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  margin-top: auto;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
   border-top: 1px solid var(--c-rule);
   padding-top: 8px;
 }
@@ -762,8 +929,9 @@ svg.scene.panning { cursor: grabbing; }
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  max-height: 185px;
+  gap: 6px;
+  flex: 1 1 auto;
+  min-height: 0;
   overflow-y: auto;
 }
 .ed-op {
@@ -771,11 +939,16 @@ svg.scene.panning { cursor: grabbing; }
   align-items: flex-start;
   justify-content: space-between;
   gap: 6px;
-  padding: 5px 7px;
-  border-radius: 5px;
+  padding: 6px 8px;
+  border-radius: 6px;
   background: var(--c-bg);
   border: 1px solid var(--c-rule);
   font-size: 10.5px;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.ed-op:hover {
+  border-color: var(--c-select);
+  background: var(--c-surface);
 }
 .ed-op.has-conflict {
   border-color: var(--c-risk);
@@ -783,22 +956,34 @@ svg.scene.panning { cursor: grabbing; }
 .ed-op-main {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
   flex: 1 1 auto;
 }
+.ed-op-btn {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+}
 .ed-op-top {
   display: flex;
-  align-items: center;
-  gap: 5px;
+  align-items: flex-start;
+  gap: 6px;
 }
 .ed-op-badge {
   font-family: var(--c-ff-data);
   font-size: 9px;
   font-weight: 700;
-  padding: 1px 4px;
+  padding: 1px 5px;
   border-radius: 3px;
   flex-shrink: 0;
+  margin-top: 1px;
 }
 .ed-op-badge.kind-add { background: color-mix(in srgb, var(--c-fresh) 22%, transparent); color: var(--c-fresh); }
 .ed-op-badge.kind-remove { background: color-mix(in srgb, var(--c-risk) 22%, transparent); color: var(--c-risk); }
@@ -806,17 +991,18 @@ svg.scene.panning { cursor: grabbing; }
 .ed-op-badge.kind-note { background: color-mix(in srgb, var(--c-link) 22%, transparent); color: var(--c-link); }
 .ed-op-text {
   font-family: var(--c-ff-data);
-  color: var(--c-text);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--c-bright);
+  white-space: normal;
+  word-break: break-word;
 }
 .ed-op-rat {
-  font-size: 10px;
+  font-size: 10.5px;
+  line-height: 1.35;
   color: var(--c-mut);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  word-break: break-word;
 }
 .ed-op-err {
   font-size: 10px;
