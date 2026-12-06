@@ -99,6 +99,54 @@ function truncateText(text: string, maxChars: number): string {
   return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
 }
 
+/** Converts an orthogonal polyline into a smooth SVG path with clamped quadratic corner fillets. */
+function roundedOrthoPath(points: Array<{ x: number; y: number }>, radius = 8): string {
+  if (points.length === 0) return '';
+  // Collapse duplicate/collinear intermediate points so corners always get full fillet radius
+  const clean: Array<{ x: number; y: number }> = [points[0]!];
+  for (let i = 1; i < points.length; i++) {
+    const p = points[i]!;
+    const prev = clean[clean.length - 1]!;
+    if (Math.hypot(p.x - prev.x, p.y - prev.y) < 0.5) continue;
+    if (clean.length >= 2) {
+      const a = clean[clean.length - 2]!;
+      const dx1 = prev.x - a.x;
+      const dy1 = prev.y - a.y;
+      const dx2 = p.x - prev.x;
+      const dy2 = p.y - prev.y;
+      if (Math.abs(dx1 * dy2 - dy1 * dx2) < 0.5 && dx1 * dx2 + dy1 * dy2 >= 0) {
+        clean[clean.length - 1] = p;
+        continue;
+      }
+    }
+    clean.push(p);
+  }
+  if (clean.length === 1) return `M ${clean[0]!.x} ${clean[0]!.y}`;
+  if (clean.length === 2) return `M ${clean[0]!.x} ${clean[0]!.y} L ${clean[1]!.x} ${clean[1]!.y}`;
+
+  const parts: string[] = [`M ${clean[0]!.x} ${clean[0]!.y}`];
+  for (let i = 1; i < clean.length - 1; i++) {
+    const prev = clean[i - 1]!;
+    const curr = clean[i]!;
+    const next = clean[i + 1]!;
+    const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const d2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+    const r = Math.min(radius, d1 / 2, d2 / 2);
+    if (r < 1) {
+      parts.push(`L ${curr.x} ${curr.y}`);
+      continue;
+    }
+    const p1x = curr.x - ((curr.x - prev.x) / d1) * r;
+    const p1y = curr.y - ((curr.y - prev.y) / d1) * r;
+    const p2x = curr.x + ((next.x - curr.x) / d2) * r;
+    const p2y = curr.y + ((next.y - curr.y) / d2) * r;
+    parts.push(`L ${p1x.toFixed(1)} ${p1y.toFixed(1)} Q ${curr.x} ${curr.y} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`);
+  }
+  const last = clean[clean.length - 1]!;
+  parts.push(`L ${last.x} ${last.y}`);
+  return parts.join(' ');
+}
+
 export class CanopyMapElement extends HTMLElement {
   static get observedAttributes() {
     return ['stylesheet-src', 'layout-worker-src', 'index-worker-src', 'data-theme', 'data-cvd'];
@@ -130,6 +178,7 @@ export class CanopyMapElement extends HTMLElement {
   private diffFocus = true;
   private blinkAsIs = false;
   private plumbingFoldOverride: boolean | null = null;
+  private showExternals = false;
   private hubPlateAsGraph = false;
   private hubPlateFilter = '';
   private showOverviewMatrix = false;
@@ -1355,6 +1404,13 @@ export class CanopyMapElement extends HTMLElement {
     }
   }
 
+  async setShowExternals(enabled: boolean): Promise<void> {
+    this.showExternals = enabled;
+    if (this.activeNavTarget.kind === 'container') {
+      await this.drillIntoContainer(this.activeNavTarget.containerName);
+    }
+  }
+
   setBlinkAsIs(enabled: boolean): void {
     this.blinkAsIs = enabled;
     this.svgScene.classList.toggle('blink-asis', this.blinkAsIs);
@@ -1473,16 +1529,17 @@ export class CanopyMapElement extends HTMLElement {
     const includeRemoved = this.diffMode !== 'to-be';
     const diffFocus = this.diffMode === 'diff' && this.diffFocus;
     const plumbingFold = this.isPlumbingFoldActive();
+    const showExternals = this.showExternals;
 
     let slice: ArchSliceV1 | null = null;
     if (this.provider && this.currentSlice) {
       slice = await this.provider.loadContainer({ generation: this.currentSlice.generation, groupingMode: mode, containerName, signal });
     } else {
       try {
-        const res = await this.callIndexWorker('container', { groupingMode: mode, containerName, includeRemoved, diffFocus, plumbingFold });
+        const res = await this.callIndexWorker('container', { groupingMode: mode, containerName, includeRemoved, diffFocus, plumbingFold, showExternals });
         slice = res.slice;
       } catch {
-        slice = this.localIndex?.sliceContainer({ groupingMode: mode, containerName, includeRemoved, diffFocus, plumbingFold }) ?? null;
+        slice = this.localIndex?.sliceContainer({ groupingMode: mode, containerName, includeRemoved, diffFocus, plumbingFold, showExternals }) ?? null;
       }
     }
     if (seq !== this.navSeq || !slice) return;
@@ -1650,16 +1707,19 @@ export class CanopyMapElement extends HTMLElement {
   }
 
   private subtitleFor(n: SliceNode): string {
+    const extBadge = !this.showExternals && n.facets?.externalCount
+      ? ` · ↗${n.facets.externalCount} ext`
+      : '';
     if (n.unitCount !== undefined) return `${n.unitCount} ${n.unitCount === 1 ? 'unit' : 'units'}`;
-    if (n.facets?.table) return truncateText(`⛁ ${n.facets.table}`, 28);
+    if (n.facets?.table) return truncateText(`⛁ ${n.facets.table}${extBadge}`, 30);
     if (n.facets?.routes && n.facets.routes.length > 0) {
       const vwPart = n.facets.views?.length ? ` · ${n.facets.views.length} vws` : '';
-      return `${n.facets.routes.length} rts${vwPart}`;
+      return truncateText(`${n.facets.routes.length} rts${vwPart}${extBadge}`, 30);
     }
-    if (n.identifier && n.identifier !== n.label) return truncateText(n.identifier, 28);
+    if (n.identifier && n.identifier !== n.label) return truncateText(`${n.identifier}${extBadge}`, 30);
     if (n.degIn !== undefined || n.degOut !== undefined) {
       const cPart = n.facets?.concerns?.length ? ` · ◇ ${n.facets.concerns[0]}` : '';
-      return truncateText(`${n.degIn ?? 0}↓ ${n.degOut ?? 0}↑${cPart}`, 28);
+      return truncateText(`${n.degIn ?? 0}↓ ${n.degOut ?? 0}↑${cPart}${extBadge}`, 30);
     }
     return n.type;
   }
@@ -1777,7 +1837,7 @@ export class CanopyMapElement extends HTMLElement {
     this.activeBusConsumedCount = consumedEdgeIds.size;
 
     const visualEdgeCount = slice.edges.length - consumedEdgeIds.size + buses.length;
-    this.svgScene.classList.toggle('dense-edges', visualEdgeCount > 10);
+    this.svgScene.classList.toggle('dense-edges', visualEdgeCount > 14);
 
     // 2. Collect ALL rendered polylines (bus spines, trunks, stubs + non-bus edges) for wire-aware label placement
     const allPolylines: Array<{ id: string; points: Array<{ x: number; y: number }> }> = [];
@@ -1875,7 +1935,7 @@ export class CanopyMapElement extends HTMLElement {
 
       // Shared collector spine + terminal trunk with ONE arrowhead
       const spineD = `M ${bus.spine.x} ${bus.spine.y1} L ${bus.spine.x} ${bus.spine.y2}`;
-      const trunkD = bus.trunk.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
+      const trunkD = roundedOrthoPath(bus.trunk, 8);
       const busG = svgEl('g', {
         class: 'edge-g bus-g',
         'data-bus-id': bus.busId,
@@ -1901,7 +1961,7 @@ export class CanopyMapElement extends HTMLElement {
       for (const stub of bus.stubs) {
         const se = sliceEdgeMap.get(stub.edgeId);
         if (!se) continue;
-        const stubD = stub.points.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
+        const stubD = roundedOrthoPath(stub.points, 8);
         const sg = svgEl('g', {
           class: 'edge-g bus-stub-g',
           'data-edge-id': se.id,
@@ -1989,13 +2049,17 @@ export class CanopyMapElement extends HTMLElement {
       if (!se || pe.points.length < 2) continue;
 
       const statusCls = se.status && se.status !== 'existing' ? ` status-${se.status}` : '';
+      const isExtEdge = slice.viewKind === 'container' &&
+        (se.synthetic || se.source.startsWith('syn:grp:') || se.target.startsWith('syn:grp:'));
+      const isPlumbEdge = se.via === 'route_dispatch' || se.via === 'view_render' || se.via === 'table';
+      const tierCls = isExtEdge ? ' edge-ext' : isPlumbEdge ? ' edge-plumb' : '';
       const g = svgEl('g', {
-        class: `edge-g${statusCls}`,
+        class: `edge-g${statusCls}${tierCls}`,
         'data-edge-id': se.id,
         'data-source': se.source,
         'data-target': se.target
       });
-      const d = pe.points.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
+      const d = roundedOrthoPath(pe.points, 8);
       const marker = se.status === 'proposed'
         ? 'url(#canopy-arrow-add)'
         : se.status === 'removed'
@@ -2153,7 +2217,7 @@ export class CanopyMapElement extends HTMLElement {
       const g = svgEl('g', {
         class: `edge-g${isSkipped ? ' flow-skipped' : (!isActive && !isVisited ? ' dimmed' : '')}`
       });
-      const d = e.points.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
+      const d = roundedOrthoPath(e.points, 8);
       const stateCls = isActive ? ' flow-active' : isVisited ? ' flow-visited' : '';
       const marker = isActive || isVisited ? 'url(#canopy-arrow-info)' : 'url(#canopy-arrow)';
 
@@ -2850,6 +2914,27 @@ export class CanopyMapElement extends HTMLElement {
         );
         plumbBtn.addEventListener('click', () => void this.setPlumbingFold(!isFolded));
         this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), plumbBtn);
+      }
+      const hiddenExt = slice.hiddenExternalsCount ?? 0;
+      const shownExt = slice.viewKind === 'container'
+        ? slice.nodes.filter((n) => n.synthetic && n.id.startsWith('syn:grp:')).length
+        : 0;
+      if (!this.provider && slice.viewKind === 'container' && (hiddenExt > 0 || (this.showExternals && shownExt > 0))) {
+        const extBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: 'crumb-pill',
+            'data-action': 'toggle-externals',
+            'aria-pressed': String(this.showExternals),
+            title: this.showExternals
+              ? 'Hide non-diff external domain proxies to focus on internal architecture'
+              : `Show ${hiddenExt} external domain ${hiddenExt === 1 ? 'dependency' : 'dependencies'} linked to this container`
+          },
+          this.showExternals ? 'Hide externals' : `Externals (${hiddenExt} hidden)`
+        );
+        extBtn.addEventListener('click', () => void this.setShowExternals(!this.showExternals));
+        this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), extBtn);
       }
       if (slice.hubPlate) {
         const plateBtn = h(
@@ -4415,6 +4500,9 @@ export class CanopyMapElement extends HTMLElement {
     if (sn.facets?.table) parts.push(`Owns table: ${sn.facets.table}`);
     if (sn.facets?.routes?.length || sn.facets?.views?.length) {
       parts.push(`Folded plumbing: ${sn.facets.routes?.length ?? 0} routes, ${sn.facets.views?.length ?? 0} views`);
+    }
+    if (sn.facets?.externalCount) {
+      parts.push(`Links to ${sn.facets.externalCount} external ${sn.facets.externalCount === 1 ? 'domain' : 'domains'}`);
     }
     if (!sn.synthetic && (sn.degIn !== undefined || sn.degOut !== undefined)) {
       parts.push(`Behavioral degree: ${sn.degIn ?? 0} incoming, ${sn.degOut ?? 0} outgoing`);

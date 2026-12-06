@@ -92,7 +92,8 @@ self.onmessage = (ev: MessageEvent) => {
           maxEdges: payload.maxEdges,
           includeRemoved: payload.includeRemoved,
           diffFocus: payload.diffFocus,
-          plumbingFold: payload.plumbingFold
+          plumbingFold: payload.plumbingFold,
+          showExternals: payload.showExternals
         });
         self.postMessage({ reqId, ok: true, result: { slice, notes: diffNotes } });
         break;

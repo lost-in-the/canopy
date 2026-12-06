@@ -129,6 +129,7 @@ export interface SliceNodeFacets {
   views?: string[];
   concerns?: string[];
   parent?: string;
+  externalCount?: number;
   foldedCount: number;
 }
 
@@ -213,6 +214,7 @@ export interface ArchSliceV1 {
   edges: SliceEdge[];
   unloadedStubs: UnloadedStub[];
   plumbingFoldedCount?: number;
+  hiddenExternalsCount?: number;
   hubPlate?: HubPlateData;
   truncation: {
     truncated: boolean;

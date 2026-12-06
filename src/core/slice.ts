@@ -42,6 +42,8 @@ export interface ContainerOptions {
   diffFocus?: boolean;
   /** When true, fold strict 1:1 structural plumbing (single-owner tables/routes/views, base-class parents, concerns) onto their owning behavioral cards as facets. */
   plumbingFold?: boolean;
+  /** When false, hide non-diff external proxy cards and their cross-boundary wires (diff-touched externals always stay visible). Defaults to true in pure core API. */
+  showExternals?: boolean;
 }
 
 export interface NeighborhoodOptions {
@@ -490,6 +492,7 @@ export class GraphIndex {
     const mode: GroupingMode = opts.groupingMode ?? 'domainCluster';
     const includeRemoved = opts.includeRemoved ?? true;
     const plumbingFold = opts.plumbingFold ?? false;
+    const showExternals = opts.showExternals ?? true;
 
     // Retain container units incident to proposed/removed edges so diff proposals never appear orphaned
     const diffTouched = new Set<string>();
@@ -584,6 +587,7 @@ export class GraphIndex {
     const extProxies = new Map<string, { id: string; label: string; count: number; hasDiff: boolean; touchesCore: boolean }>();
     const extBundles = new Map<string, { source: string; target: string; weight: number; asyncCount: number }>();
     const extDiffEdges: SliceEdge[] = [];
+    const extCountByUnit = new Map<string, Set<string>>();
     let omittedEdges = 0;
 
     // Sort internal & external edges so proposed/removed diff edges are NEVER evicted by edge budgets
@@ -625,6 +629,10 @@ export class GraphIndex {
           continue;
         }
         const proxyId = syntheticGroupId(mode, extGroup);
+        const localUnitId = inSrc ? e.source : e.target;
+        let extSet = extCountByUnit.get(localUnitId);
+        if (!extSet) { extSet = new Set(); extCountByUnit.set(localUnitId, extSet); }
+        extSet.add(extGroup);
         let proxy = extProxies.get(proxyId);
         if (!proxy) {
           proxy = { id: proxyId, label: extGroup, count: 0, hasDiff: false, touchesCore: false };
@@ -659,10 +667,26 @@ export class GraphIndex {
       }
     }
 
-    const topProxies = [...extProxies.values()]
+    // Attach per-unit external domain counts onto facets so cards show subtle `↗N` indicators even when externals are hidden
+    for (const sn of nodes) {
+      const extSet = extCountByUnit.get(sn.id);
+      if (extSet && extSet.size > 0) {
+        sn.facets = sn.facets
+          ? { ...sn.facets, externalCount: extSet.size }
+          : { foldedCount: 0, externalCount: extSet.size };
+      }
+    }
+
+    const eligibleProxies = [...extProxies.values()]
       .filter((p) => !useDiffFocus || p.hasDiff)
-      .sort((a, b) => Number(b.hasDiff) - Number(a.hasDiff) || b.count - a.count || compareCodePoints(a.label, b.label))
-      .slice(0, useDiffFocus ? 3 : isDenseContainer ? 4 : 6);
+      .sort((a, b) => Number(b.hasDiff) - Number(a.hasDiff) || b.count - a.count || compareCodePoints(a.label, b.label));
+    const visibleProxies = showExternals
+      ? eligibleProxies.slice(0, useDiffFocus ? 3 : isDenseContainer ? 4 : 6)
+      : eligibleProxies.filter((p) => p.hasDiff).slice(0, 3);
+    const hiddenExternalsCount = showExternals
+      ? 0
+      : Math.max(0, eligibleProxies.length - visibleProxies.length);
+    const topProxies = visibleProxies;
     const proxySet = new Set(topProxies.map((p) => p.id));
     for (const p of topProxies) {
       nodes.push({
@@ -706,6 +730,7 @@ export class GraphIndex {
       edges,
       unloadedStubs: [],
       plumbingFoldedCount,
+      hiddenExternalsCount,
       truncation: {
         truncated: omittedMembers > 0 || omittedEdges > 0,
         totalUnits: allMembers.length,

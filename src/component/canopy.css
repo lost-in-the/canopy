@@ -424,7 +424,7 @@ svg.scene.panning { cursor: grabbing; }
 .badge-text.proposed { fill: var(--c-fresh); font-weight: 700; }
 
 .edge-g { transition: opacity 0.14s ease; }
-.edge-g.dimmed { opacity: 0.54; }
+.edge-g.dimmed { opacity: 0.16; }
 .edge-g.flow-skipped { opacity: 0.52; }
 
 .edge-halo {
@@ -439,15 +439,30 @@ svg.scene.panning { cursor: grabbing; }
 
 .edge-path {
   fill: none;
-  stroke: var(--c-dim);
-  stroke-width: 1.35;
+  stroke: color-mix(in srgb, var(--c-mut) 76%, var(--c-rule2));
+  stroke-width: 1.45;
   stroke-linecap: round;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
 }
+/* Visual edge weight hierarchy: cross-boundary proxies & plumbing recede at rest; tap/hover illuminates */
+.edge-g.edge-ext:not(.highlighted):not(.status-proposed):not(.status-removed):not(.ov-blast):not(.ov-flow) .edge-path {
+  stroke: var(--c-dim);
+  stroke-width: 1.05;
+  opacity: 0.3;
+}
+.edge-g.edge-plumb:not(.highlighted):not(.status-proposed):not(.status-removed):not(.ov-blast):not(.ov-flow) .edge-path {
+  stroke: var(--c-dim);
+  stroke-width: 1.05;
+  opacity: 0.34;
+}
+.scene.dense-edges .edge-g:not(.highlighted):not(.status-proposed):not(.status-removed):not(.ov-blast):not(.ov-flow):not(.ov-flow-cur) .edge-path {
+  opacity: 0.36;
+}
 .edge-path.bus-trunk { stroke-width: 1.85; }
 .edge-path.async { stroke-dasharray: 5 4; }
-.edge-path.highlighted { stroke: var(--c-select); stroke-width: 2.1; }
+.edge-path.highlighted,
+.edge-g.highlighted .edge-path { stroke: var(--c-select); stroke-width: 2.2; opacity: 1 !important; }
 .edge-path.flow-visited { stroke: var(--c-link); stroke-width: 1.85; }
 .edge-path.flow-active { stroke: var(--c-link); stroke-width: 2.3; }
 .edge-path.status-proposed { stroke: var(--c-fresh); stroke-width: 1.9; stroke-dasharray: 4 2; }
