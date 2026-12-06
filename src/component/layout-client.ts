@@ -424,14 +424,22 @@ export class ElkLayoutClient {
     const t0 = performance.now();
     const layoutOptions: Record<string, string> = {
       ...ELK_OPTIONS,
-      // Avoid cutting single-node tails into backward wrap-around loops & keep small slices compact and readable
-      ...(slice.nodes.length <= 16
+      ...(slice.viewKind === 'overview'
         ? {
-            'elk.layered.wrapping.strategy': 'OFF',
-            'elk.layered.spacing.nodeNodeBetweenLayers': '116',
-            'elk.layered.spacing.edgeNodeBetweenLayers': '64'
+            'elk.direction': 'DOWN',
+            'elk.aspectRatio': '2.1',
+            'elk.layered.wrapping.strategy': 'MULTI_EDGE',
+            'elk.spacing.nodeNode': '26',
+            'elk.layered.spacing.nodeNodeBetweenLayers': '68',
+            'elk.layered.spacing.edgeNodeBetweenLayers': '42'
           }
-        : {})
+        : slice.nodes.length <= 16
+          ? {
+              'elk.layered.wrapping.strategy': 'OFF',
+              'elk.layered.spacing.nodeNodeBetweenLayers': '116',
+              'elk.layered.spacing.edgeNodeBetweenLayers': '64'
+            }
+          : {})
     };
     const graph = {
       id: 'root',

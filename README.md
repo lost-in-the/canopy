@@ -1,8 +1,8 @@
 # Canopy (`@lost-in-the/canopy`)
 
-**Strict-CSP, Trusted-Types architecture visualization Web Component and headless TypeScript engine for 10,000+ unit monoliths and human ↔ agent collaboration.**
+**Strict-CSP, Trusted-Types architecture visualization Web Component and pure TypeScript engine for code-extracted Rails and TypeScript monoliths.**
 
-Canopy turns large codebase graphs (from [`lost-in-the/woods`](https://github.com/lost-in-the/woods), [`lost-in-the/woods-map`](https://github.com/lost-in-the/woods-map), or TypeScript/JavaScript projects) into bounded, zero-overlap diagrams you can explore, annotate, propose `as-is` → `to-be` refactors on, and export directly to Pull Requests.
+Canopy turns live code-extracted graphs (from [`lost-in-the/woods`](https://github.com/lost-in-the/woods), [`lost-in-the/woods-map`](https://github.com/lost-in-the/woods-map), or its bundled TypeScript/JavaScript indexer) into bounded, zero-overlap diagrams you can explore, propose `as-is` → `to-be` refactors on, deterministically verify against later snapshots (`verifyDiff`), and export to Pull Requests.
 
 ![Canopy interactive Proposal diff on HelpDesk in a Thicket Rails 8.0.2 app extracted with Woods](docs/images/thicket-helpdesk-diff.png)
 
@@ -12,7 +12,8 @@ Canopy turns large codebase graphs (from [`lost-in-the/woods`](https://github.co
 
 ## Highlights
 
-- **Built for 10,000+ unit codebases:** Off-main-thread `GraphIndex` Web Worker slices monoliths into bounded Domains, Packages, Namespaces, Containers, and Hub-Contained Neighborhoods in ~200 ms.
+- **Diff & verify against real extracted code:** Propose `arch.diff.v1` refactors directly on graphs extracted from live Rails/TS codebases, inspect live **Diff Scorecard** deltas (`Sync`, `Async`, 2-hop sync blast) with zero-shift **`Blink As-Is`**, and deterministically verify whether a later snapshot implemented the change set (`verifyDiff`).
+- **Built for large codebases:** Off-main-thread `GraphIndex` Web Worker slices monoliths (benchmarked up to 10,000 synthetic units + 1,006-unit Thicket Rails 8 app + real multi-thousand-node TypeScript repos) into bounded Domains, Packages, Namespaces, Containers, and Hub-Contained Neighborhoods in ~170–290 ms.
 - **Monochrome base canvas, chromatic analytical lenses:** Resting cards use a calm monochrome surface with semantic geometric icons (zero redundant type subtitles), reserving color strictly for active analytical lenses (**Diff**, **Blast Radius**, **Flow**, **Timeline**). Low-signal `code_reference` labels stay hidden at rest and surface immediately on hover or pin.
 - **Strict 1:1 plumbing fold (`Plumbing` toggle):** Preset-driven (`rails-woods` default on; `c4` TS/JS default off) folding docks strictly single-owner `database_table`, `route`, `view_template`, and pure inheritance base hubs directly onto their owning card (`⛁ help_desks`, `4 rts · 4 vws`) while **never** hiding shared tables, cross-owner plumbing, or diff-touched units.
 - **Container-level Coupling Matrix (`Matrix & Boundaries`) & Gravity-Tiered Hub Plates:** Switch any Overview into a Top-20 Container Dependency Structure Matrix (DSM) paired with a searchable, sortable Boundary Health directory (`Leaks`, `Cohesion %`, `Units`, real cross-container `FKs`). Pure inheritance hubs (`ApplicationRecord` with 200 subclasses) open as a gravity-tiered, filterable **Hub Plate** (`Domain Root Hubs`, `Active Units`, `Standard Units`) with a one-click `Star graph` toggle.
@@ -24,7 +25,7 @@ Canopy turns large codebase graphs (from [`lost-in-the/woods`](https://github.co
 - **`woods-map` graph overlays native:** First-class **Blast Radius** (focus, 1–3 hop distance rings, risk badges), **Flow Overlay** (step-by-step playback over the architecture graph), and **Commit Timeline Scrubber** (dual-range commit window tinting) with zero-glue adapters (`fromWoodsMapBlastOverlay`, `fromWoodsMapFlowOverlay`, `fromWoodsMapTimelineOverlay`).
 - **Strict CSP & Trusted Types native:** Zero `innerHTML`, zero inline `style=""` attributes, zero `blob:` workers or images. Verified in headless Chromium under `require-trusted-types-for 'script'` and `WoodsMap::ContentSecurityPolicy`, with automatic `grid-fallback` resilience if `worker-src 'none'`.
 - **Multi-view & proposal-ready:** Architecture (with **Diff Focus** changed + 1-hop isolation, dynamically computed **Diff Scorecard** with live sync/async/2-hop blast deltas, and zero-shift **`Blink As-Is`** toggle), Branching Flow (with constant-cruise wave playback & scenario toggles), Sequence, State Machine, and an interactive **`Propose` (`arch.diff.v1`)** editor with click-to-focus operations, undo/redo, and snapshot verification (`verifyDiff`).
-- **Accessible, responsive & themeable:** Dark, light (`data-theme="light"`), color-vision-deficiency (`data-cvd="on"`), `forced-colors`, `@container` mobile stacking, and a roving single-tab-stop ARIA Outline (`role="tree"`).
+- **Accessible, responsive & themeable:** Dark, light (`data-theme="light"`), Okabe-Ito color-vision-deficiency (`data-cvd="on"`), `forced-colors`, `@container` narrow-screen support, a `?` symbol legend & shortcut popover, and a roving single-tab-stop ARIA Outline (`role="tree"`).
 
 ---
 
@@ -68,10 +69,10 @@ Canopy builds five static, self-contained files in `dist/` with zero runtime DOM
 
 | File | Size (gzip) | Purpose |
 | --- | --- | --- |
-| `dist/canopy-core.esm.js` | `~29 KB` | Pure, DOM-free headless engine for Node, CLI/MCP agents, and `woods` |
-| `dist/canopy.esm.js` | `~63 KB` | `<canopy-map>` Shadow DOM Web Component + headless core |
-| `dist/canopy.css` | `~7 KB` | External strict-CSP stylesheet (dark/light, `data-cvd="on"`, `forced-colors`) |
-| `dist/canopy-index.worker.js` | `~13 KB` | Off-main-thread 10k+ unit indexer, slicer, and search worker |
+| `dist/canopy-core.esm.js` | `~29 KB` | Pure, DOM-free headless library for Node, scripts, and `woods` (`.d.ts` in `dist/types/`) |
+| `dist/canopy.esm.js` | `~64 KB` | `<canopy-map>` Shadow DOM Web Component + headless core (`.d.ts` in `dist/types/`) |
+| `dist/canopy.css` | `~7 KB` | External strict-CSP stylesheet (dark/light, Okabe-Ito `data-cvd="on"`, `forced-colors`) |
+| `dist/canopy-index.worker.js` | `~13 KB` | Off-main-thread indexer, slicer, matrix, and search worker |
 | `dist/canopy-layout.worker.js` | `~455 KB` | Vendored `elk-worker.min.js` (lazy-loaded off main thread) |
 
 ---
@@ -130,10 +131,10 @@ const graph = fromWoodsPublishedGraph({
 await map.setGraph(graph);
 ```
 
-Or convert an on-disk `Woods::PublishedIndex` payload from the CLI:
+Or convert an on-disk `Woods::PublishedIndex` payload from the CLI (`canopy-convert-woods` when installed, or `node scripts/convert-woods.mjs` in a clone):
 
 ```bash
-node scripts/convert-woods.mjs --dir /path/to/payloads/gen-1 --out dist/woods.graph.json
+npx canopy-convert-woods --dir /path/to/payloads/gen-1 --out dist/woods.graph.json
 ```
 
 ### 3. Connect Directly to Live `woods-map` Endpoints
@@ -193,10 +194,11 @@ const mermaid = toMermaid(telemetrySlice);
 
 ### 5. Index Any TypeScript / JavaScript Codebase
 
-Generate an `ArchGraphV1` directly from a TypeScript or JavaScript source tree (resolving `tsconfig.json` aliases and runtime cycles):
+Generate an `ArchGraphV1` directly from a TypeScript or JavaScript source tree (resolving `tsconfig.json` aliases and runtime cycles), then open it in the local demo via **Load JSON…** (or drag-and-drop):
 
 ```bash
-node scripts/index-ts.mjs --root src --out dist/project.graph.json
+npx canopy-index-ts --root src --out dist/project.graph.json
+# Or inside a git clone: node scripts/index-ts.mjs --root src --out dist/project.graph.json
 ```
 
 ---
@@ -211,7 +213,7 @@ npm run demo
 # Open http://127.0.0.1:4173/
 ```
 
-The demo opens on the real **Thicket Rails 8** graph (`demo/fixtures/thicket-rails8.graph.json`, generated with [`lost-in-the/thicket`](https://github.com/lost-in-the/thicket) realistic domain-clustered naming and extracted with [`lost-in-the/woods`](https://github.com/lost-in-the/woods)), with quick jumps for `HelpDesk (diff)`, `Organization` bus, `AppRecord` Hub Plate, Branching Flow, Sequence, and State views — plus a 10,000-unit synthetic stress test, Canopy's own TypeScript self-index, a 120-unit small service, light/dark/CVD toggles, and a live `CSP + TT: 0 violations` badge.
+The demo opens on the real **Thicket Rails 8** graph (`demo/fixtures/thicket-rails8.graph.json`, generated with [`lost-in-the/thicket`](https://github.com/lost-in-the/thicket) realistic domain-clustered naming and extracted with [`lost-in-the/woods`](https://github.com/lost-in-the/woods)), with quick jumps for `HelpDesk (diff)`, `Organization` bus, `AppRecord` Hub Plate, Branching Flow, Sequence, and State views — plus a 10,000-unit synthetic stress test, Canopy's own TypeScript self-index, a 120-unit small service, **Load JSON…** (and drag-and-drop) for any `arch.graph.v1` file, light/dark/CVD toggles, a `?` symbol legend, and a live `CSP + TT: 0 violations` badge.
 
 ---
 

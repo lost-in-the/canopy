@@ -86,7 +86,8 @@ body {
 }
 
 .demo-group.hidden,
-.demo-btn.hidden {
+.demo-btn.hidden,
+.hidden {
   display: none;
 }
 

@@ -479,15 +479,15 @@ export class GraphIndex {
         visibleEdges: edges.length,
         omittedNodes: Math.max(0, activeNodes.length - nodes.length),
         omittedEdges: omittedBundleCount,
-        reason: omittedBundleCount > 0 ? `Showing top ${maxEdges} of ${allBundles.length} cross-group edge bundles` : undefined
+        reason: omittedBundleCount > 0
+          ? `Click any card to drill in · open Matrix & Boundaries for full coupling (showing top ${maxEdges} of ${allBundles.length} cross-group edge bundles)`
+          : 'Click any card to drill in · open Matrix & Boundaries for cross-domain coupling'
       }
     };
   }
 
   sliceContainer(opts: ContainerOptions): ArchSliceV1 {
     const mode: GroupingMode = opts.groupingMode ?? 'domainCluster';
-    const maxNodes = opts.maxNodes ?? 24;
-    const maxEdges = opts.maxEdges ?? 48;
     const includeRemoved = opts.includeRemoved ?? true;
     const plumbingFold = opts.plumbingFold ?? false;
 
@@ -514,6 +514,11 @@ export class GraphIndex {
 
     const allMembers = this.graph.nodes
       .filter((n) => (includeRemoved || n.status !== 'removed') && this.groupOf(n, mode) === opts.containerName);
+
+    // Keep dense monolith containers (e.g. 1,000+ unit domains) immediately readable by tightening the default slice budget
+    const isDenseContainer = allMembers.length > 60;
+    const maxNodes = opts.maxNodes ?? (isDenseContainer ? 14 : 24);
+    const maxEdges = opts.maxEdges ?? (isDenseContainer ? 24 : 48);
 
     let plumbingFoldedCount = 0;
     const members = allMembers
@@ -657,7 +662,7 @@ export class GraphIndex {
     const topProxies = [...extProxies.values()]
       .filter((p) => !useDiffFocus || p.hasDiff)
       .sort((a, b) => Number(b.hasDiff) - Number(a.hasDiff) || b.count - a.count || compareCodePoints(a.label, b.label))
-      .slice(0, useDiffFocus ? 3 : 6);
+      .slice(0, useDiffFocus ? 3 : isDenseContainer ? 4 : 6);
     const proxySet = new Set(topProxies.map((p) => p.id));
     for (const p of topProxies) {
       nodes.push({
@@ -712,7 +717,7 @@ export class GraphIndex {
         reason: useDiffFocus && (omittedMembers > 0 || plumbingFoldedCount > 0)
           ? `Diff focus: showing ${retained.length} of ${allMembers.length} units in ${opts.containerName} (changed + 1-hop${plumbingFoldedCount > 0 ? ` · ${plumbingFoldedCount} plumbing folded` : ''})`
           : omittedMembers > 0
-            ? `Showing top ${retained.length} of ${allMembers.length} units in ${opts.containerName}${plumbingFoldedCount > 0 ? ` (${plumbingFoldedCount} plumbing folded)` : ''}`
+            ? `Showing top ${retained.length} of ${allMembers.length} internal units in ${opts.containerName}${topProxies.length > 0 ? ` (+ ${topProxies.length} external)` : ''}${plumbingFoldedCount > 0 ? ` · ${plumbingFoldedCount} plumbing folded` : ''}`
             : plumbingFoldedCount > 0
               ? `Showing ${retained.length} behavioral units in ${opts.containerName} (${plumbingFoldedCount} plumbing folded)`
               : undefined

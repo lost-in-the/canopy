@@ -5,6 +5,7 @@ import {
   fromWoodsMapBlastOverlay,
   fromWoodsMapFlowOverlay,
   fromWoodsMapTimelineOverlay,
+  validateGraph,
   WOODS_MAP_ID_OPTIONS
 } from '/assets/canopy.esm.js';
 
@@ -15,6 +16,9 @@ const quickJumps = document.getElementById('quick-jumps');
 const overlayControls = document.getElementById('overlay-controls');
 const btnTheme = document.getElementById('btn-theme');
 const btnCvd = document.getElementById('btn-cvd');
+const btnLoadJson = document.getElementById('btn-load-json');
+const fileLoadJson = document.getElementById('file-load-json');
+const demoStage = document.querySelector('.demo-stage');
 const datasetBtns = [...document.querySelectorAll('[data-dataset]')];
 const jumpBtns = [...document.querySelectorAll('[data-jump]')];
 const overlayBtns = [...document.querySelectorAll('[data-overlay]')];
@@ -511,5 +515,51 @@ btnCvd.addEventListener('click', () => {
   if (next) map.setAttribute('data-cvd', 'on');
   else map.removeAttribute('data-cvd');
 });
+
+async function loadCustomGraphFile(file) {
+  try {
+    const parsed = JSON.parse(await file.text());
+    const check = validateGraph(parsed);
+    if (!check.valid) {
+      cspPill.classList.add('has-error');
+      cspText.textContent = `Invalid arch.graph.v1: ${check.issues[0]?.message ?? 'schema error'}`;
+      return;
+    }
+    cspPill.classList.remove('has-error');
+    cspText.textContent = `Loaded ${file.name} (${parsed.nodes.length.toLocaleString()} units) · CSP + TT: ${cspViolations} violations`;
+    activeDataset = 'custom';
+    activeOverlay = null;
+    syncOverlayButtons();
+    map.clearOverlays();
+    for (const b of datasetBtns) b.setAttribute('aria-pressed', 'false');
+    quickJumps.classList.add('hidden');
+    overlayControls.classList.add('hidden');
+    map.setAttribute('preset', parsed.preset || 'c4');
+    await map.setGraph(parsed, null);
+  } catch (err) {
+    cspPill.classList.add('has-error');
+    cspText.textContent = `JSON load failed: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+if (btnLoadJson && fileLoadJson) {
+  btnLoadJson.addEventListener('click', () => fileLoadJson.click());
+  fileLoadJson.addEventListener('change', () => {
+    const f = fileLoadJson.files?.[0];
+    if (f) void loadCustomGraphFile(f);
+    fileLoadJson.value = '';
+  });
+}
+
+if (demoStage) {
+  demoStage.addEventListener('dragover', (ev) => {
+    ev.preventDefault();
+  });
+  demoStage.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    const f = ev.dataTransfer?.files?.[0];
+    if (f?.name.endsWith('.json')) void loadCustomGraphFile(f);
+  });
+}
 
 void loadDataset('thicket');

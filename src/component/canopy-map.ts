@@ -206,6 +206,10 @@ export class CanopyMapElement extends HTMLElement {
   private panPointerId: number | null = null;
   private panStart = { x: 0, y: 0, cx: 0, cy: 0 };
   private didDrag = false;
+  private userMovedCamera = false;
+  private resizeObserver: ResizeObserver | null = null;
+  private lastVpSize = { w: 0, h: 0 };
+  private showLegend = false;
   private pinchPrev: { dist: number; midX: number; midY: number } | null = null;
   private rafPending = false;
 
@@ -220,6 +224,8 @@ export class CanopyMapElement extends HTMLElement {
   private noticeEl!: HTMLElement;
   private overlayBarEl!: HTMLElement;
   private resetLayoutBtnEl!: HTMLButtonElement;
+  private legendBtnEl!: HTMLButtonElement;
+  private legendPopoverEl!: HTMLElement;
   private zoomHudEl!: HTMLElement;
   private hubPlateLayerEl!: HTMLElement;
   private atlasLayerEl!: HTMLElement;
@@ -275,6 +281,23 @@ export class CanopyMapElement extends HTMLElement {
     if (!this.measurer) this.measurer = new CardMeasurer(this.root);
     if (!this.layoutClient) this.layoutClient = new ElkLayoutClient(this.getAttribute('layout-worker-src'));
     this.setupIndexWorker();
+    if (!this.resizeObserver && typeof ResizeObserver !== 'undefined' && this.viewportEl) {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        const cr = entries[0]?.contentRect;
+        if (!cr || cr.width < 40 || cr.height < 40) return;
+        const dw = Math.abs(cr.width - this.lastVpSize.w);
+        const dh = Math.abs(cr.height - this.lastVpSize.h);
+        if (dw < 12 && dh < 12) return;
+        this.lastVpSize = { w: cr.width, h: cr.height };
+        if (this.userMovedCamera || this.svgScene.classList.contains('hidden')) return;
+        requestAnimationFrame(() => {
+          if (!this.userMovedCamera && !this.svgScene.classList.contains('hidden')) {
+            this.fitToViewport({ allowShrink: true });
+          }
+        });
+      });
+      this.resizeObserver.observe(this.viewportEl);
+    }
 
     // Reconnect restoration: re-hydrate index worker & re-render committed scene cleanly
     if (this.baseGraph) {
@@ -296,6 +319,8 @@ export class CanopyMapElement extends HTMLElement {
     this.indexWorker = null;
     this.layoutClient?.destroy();
     this.layoutClient = null;
+    this.resizeObserver?.disconnect();
+    this.resizeObserver = null;
     this.measurer?.destroy();
     this.measurer = null;
   }
@@ -479,7 +504,8 @@ export class CanopyMapElement extends HTMLElement {
       this.outlineBtnEl.setAttribute('aria-pressed', String(this.showOutline));
       this.sidePanelEl.classList.toggle('hidden', !this.showOutline);
       this.renderOutline();
-      requestAnimationFrame(() => this.fitSmart());
+      this.userMovedCamera = false;
+      requestAnimationFrame(() => this.fitToViewport({ allowShrink: true }));
     });
 
     this.exportBtnEl = h('button', { type: 'button', class: 'btn', 'data-action': 'toggle-export', 'aria-pressed': 'false' }, 'PR / Export');
@@ -488,6 +514,8 @@ export class CanopyMapElement extends HTMLElement {
       this.exportBtnEl.setAttribute('aria-pressed', String(this.showExport));
       this.exportDrawerEl.classList.toggle('hidden', !this.showExport);
       this.renderExportText();
+      this.userMovedCamera = false;
+      requestAnimationFrame(() => this.fitToViewport({ allowShrink: true }));
     });
 
     rightGroup.append(this.searchWrapEl, this.proposeBtnEl, this.outlineBtnEl, this.exportBtnEl);
@@ -551,9 +579,17 @@ export class CanopyMapElement extends HTMLElement {
       title: 'Reset manually moved cards back to auto layout'
     }, 'Reset layout');
     this.resetLayoutBtnEl.addEventListener('click', () => this.resetLayoutPositions());
-    const btnOut = h('button', { type: 'button', class: 'btn', 'aria-label': 'Zoom out' }, '−');
-    const btnFit = h('button', { type: 'button', class: 'btn', 'aria-label': 'Fit to viewport' }, 'Fit');
-    const btnIn = h('button', { type: 'button', class: 'btn', 'aria-label': 'Zoom in' }, '+');
+    const btnOut = h('button', { type: 'button', class: 'btn', 'aria-label': 'Zoom out', title: 'Zoom out' }, '−');
+    const btnFit = h('button', { type: 'button', class: 'btn', 'aria-label': 'Fit to viewport', title: 'Fit diagram to viewport (0)' }, 'Fit');
+    const btnIn = h('button', { type: 'button', class: 'btn', 'aria-label': 'Zoom in', title: 'Zoom in' }, '+');
+    this.legendBtnEl = h('button', {
+      type: 'button',
+      class: 'btn',
+      'data-action': 'toggle-legend',
+      'aria-pressed': 'false',
+      'aria-label': 'Toggle symbol legend and shortcuts',
+      title: 'Symbol legend & keyboard shortcuts (?)'
+    }, '?');
     this.expandBtnEl = h('button', {
       type: 'button',
       class: 'btn',
@@ -562,15 +598,17 @@ export class CanopyMapElement extends HTMLElement {
       'aria-label': 'Expand chart to full viewport',
       title: 'Expand chart to full viewport (Esc to exit)'
     }, 'Expand');
-    btnOut.addEventListener('click', () => this.zoomBy(0.87));
-    btnFit.addEventListener('click', () => this.fitToViewport({ allowShrink: true }));
-    btnIn.addEventListener('click', () => this.zoomBy(1.15));
+    btnOut.addEventListener('click', () => { this.userMovedCamera = true; this.zoomBy(0.87); });
+    btnFit.addEventListener('click', () => { this.userMovedCamera = false; this.fitToViewport({ allowShrink: true }); });
+    btnIn.addEventListener('click', () => { this.userMovedCamera = true; this.zoomBy(1.15); });
+    this.legendBtnEl.addEventListener('click', () => this.toggleLegend());
     this.expandBtnEl.addEventListener('click', () => this.setExpanded(!this.isExpanded));
-    zoomHud.append(this.resetLayoutBtnEl, btnOut, btnFit, btnIn, this.expandBtnEl);
+    zoomHud.append(this.resetLayoutBtnEl, btnOut, btnFit, btnIn, this.legendBtnEl, this.expandBtnEl);
 
+    this.legendPopoverEl = this.buildLegendPopover();
     this.hubPlateLayerEl = h('div', { class: 'hub-plate-layer hidden', role: 'region', 'aria-label': 'Gravity-tiered inheritance subclasses' });
     this.atlasLayerEl = h('div', { class: 'atlas-layer hidden', role: 'region', 'aria-label': 'Container coupling matrix and boundary health' });
-    this.viewportEl.append(hudTop, this.svgScene, this.hubPlateLayerEl, this.atlasLayerEl, zoomHud);
+    this.viewportEl.append(hudTop, this.svgScene, this.hubPlateLayerEl, this.atlasLayerEl, this.legendPopoverEl, zoomHud);
 
     // Accessible Outline & Relations side panel (synced to active view)
     this.sidePanelEl = h('aside', { class: 'side-panel hidden', 'aria-label': 'Accessible outline and relationships' });
@@ -772,7 +810,8 @@ export class CanopyMapElement extends HTMLElement {
         this.didDrag = true;
         this.svgScene.classList.add('panning');
         const pts = [...this.activePointers.values()];
-        const rect = this.svgScene.getBoundingClientRect();
+        this.userMovedCamera = true;
+      const rect = this.svgScene.getBoundingClientRect();
         this.pinchPrev = {
           dist: Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y),
           midX: (pts[0]!.x + pts[1]!.x) / 2 - rect.left,
@@ -787,7 +826,8 @@ export class CanopyMapElement extends HTMLElement {
 
       if (this.activePointers.size >= 2) {
         const pts = [...this.activePointers.values()];
-        const rect = this.svgScene.getBoundingClientRect();
+        this.userMovedCamera = true;
+      const rect = this.svgScene.getBoundingClientRect();
         const dist = Math.hypot(pts[1]!.x - pts[0]!.x, pts[1]!.y - pts[0]!.y);
         const midX = (pts[0]!.x + pts[1]!.x) / 2 - rect.left;
         const midY = (pts[0]!.y + pts[1]!.y) / 2 - rect.top;
@@ -895,6 +935,7 @@ export class CanopyMapElement extends HTMLElement {
     // Smooth Figma-style trackpad 2D pan + continuous analog pinch zoom + gentle mouse-wheel zoom
     this.svgScene.addEventListener('wheel', (ev) => {
       ev.preventDefault();
+      this.userMovedCamera = true;
       const rect = this.svgScene.getBoundingClientRect();
       const ax = ev.clientX - rect.left;
       const ay = ev.clientY - rect.top;
@@ -954,6 +995,9 @@ export class CanopyMapElement extends HTMLElement {
       if (ev.key === '/' && !inEditable) {
         ev.preventDefault();
         this.searchInputEl.focus();
+      } else if (ev.key === '?' && !inEditable) {
+        ev.preventDefault();
+        this.toggleLegend();
       } else if (this.showEditor && !inEditable && (ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === 'z') {
         ev.preventDefault();
         if (ev.shiftKey) void this.redoProposal();
@@ -962,6 +1006,10 @@ export class CanopyMapElement extends HTMLElement {
         ev.preventDefault();
         void this.redoProposal();
       } else if (ev.key === 'Escape') {
+        if (this.showLegend) {
+          this.toggleLegend(false);
+          return;
+        }
         if (this.isExpanded) {
           this.setExpanded(false);
           return;
@@ -1019,6 +1067,7 @@ export class CanopyMapElement extends HTMLElement {
   private beginNavigation(): { seq: number; signal: AbortSignal } {
     this.navAbort?.abort();
     this.navAbort = new AbortController();
+    this.userMovedCamera = false;
     return { seq: ++this.navSeq, signal: this.navAbort.signal };
   }
 
@@ -1128,7 +1177,8 @@ export class CanopyMapElement extends HTMLElement {
     this.proposeBtnEl.setAttribute('aria-pressed', String(this.showEditor));
     this.syncToolbarForView();
     if (this.showEditor) this.renderEditorPanel();
-    requestAnimationFrame(() => this.fitSmart());
+    this.userMovedCamera = false;
+    requestAnimationFrame(() => this.fitToViewport({ allowShrink: true }));
   }
 
   async undoProposal(): Promise<void> {
@@ -1346,9 +1396,9 @@ export class CanopyMapElement extends HTMLElement {
     }
     this.renderOverlayBar();
     this.applyHighlightClasses();
-    if (overlay && this.currentSlice && this.viewMode === 'architecture') {
-      const resolved = resolveBlastOverlay(this.currentSlice, overlay);
-      if (resolved.activeNodeIds.size > 0) this.focusNodesInViewport([...resolved.activeNodeIds]);
+    this.userMovedCamera = false;
+    if (this.currentSlice && this.viewMode === 'architecture') {
+      requestAnimationFrame(() => this.fitToViewport({ allowShrink: true }));
     }
   }
 
@@ -1391,6 +1441,10 @@ export class CanopyMapElement extends HTMLElement {
     this.timelineCommits = null;
     this.renderOverlayBar();
     this.applyHighlightClasses();
+    this.userMovedCamera = false;
+    if (this.currentSlice && this.viewMode === 'architecture') {
+      requestAnimationFrame(() => this.fitToViewport({ allowShrink: true }));
+    }
   }
 
   resetLayoutPositions(): void {
@@ -1713,9 +1767,12 @@ export class CanopyMapElement extends HTMLElement {
     const sliceNodeMap = new Map(slice.nodes.map((n) => [n.id, n]));
     const sliceEdgeMap = new Map(slice.edges.map((e) => [e.id, e]));
 
-    // 1. Semantic confluent hub bus routing (groups >= 4 identical leaf-to-hub edges into ONE collector spine + ONE arrow + ONE label)
+    // 1. Semantic confluent hub bus routing (groups >= 4 identical leaf-to-hub edges into ONE collector spine + ONE arrow + ONE label;
+    // skipped on overview where edges are already domain-to-domain bundles).
     const edgePolylineMap = new Map(layout.edges.map((e) => [e.id, e.points]));
-    const { buses, consumedEdgeIds } = buildConfluentHubBuses(layout.nodes, slice.edges, 4, edgePolylineMap);
+    const { buses, consumedEdgeIds } = slice.viewKind === 'overview'
+      ? { buses: [], consumedEdgeIds: new Set<string>() }
+      : buildConfluentHubBuses(layout.nodes, slice.edges, 4, edgePolylineMap);
     this.activeBuses = buses;
     this.activeBusConsumedCount = consumedEdgeIds.size;
 
@@ -2016,6 +2073,7 @@ export class CanopyMapElement extends HTMLElement {
         hot: sn.hot,
         extraClass: this.selectedNodeId === sn.id ? 'selected' : ''
       });
+      g.appendChild(svgEl('title', {}, this.tooltipFor(sn)));
 
       g.addEventListener('mouseenter', () => {
         this.cancelHoverLeave();
@@ -2817,10 +2875,23 @@ export class CanopyMapElement extends HTMLElement {
     }
 
     const t = slice.truncation;
+    const extCount = slice.viewKind === 'container'
+      ? slice.nodes.filter((n) => n.synthetic && n.id.startsWith('syn:grp:')).length
+      : 0;
+    const internalCardCount = Math.max(0, t.visibleNodes - extCount);
     const cUnits = h('span', { class: 'hud-chunk' });
     cUnits.append(h('strong', {}, t.totalUnits.toLocaleString()), h('span', {}, 'units'));
     const cCards = h('span', { class: 'hud-chunk' });
-    cCards.append(h('strong', {}, String(t.visibleNodes)), h('span', {}, 'cards'));
+    if (extCount > 0) {
+      cCards.append(
+        h('strong', {}, String(internalCardCount)),
+        h('span', {}, 'shown +'),
+        h('strong', {}, String(extCount)),
+        h('span', {}, 'ext')
+      );
+    } else {
+      cCards.append(h('strong', {}, String(t.visibleNodes)), h('span', {}, 'cards'));
+    }
     const cEdges = h('span', { class: 'hud-chunk' });
     cEdges.append(h('strong', {}, String(t.visibleEdges)), h('span', {}, 'edges'));
     const cEngine = h('span', { class: 'hud-chunk' }, `${layout.engine} (${layout.layoutMs}ms)`);
@@ -3778,13 +3849,34 @@ export class CanopyMapElement extends HTMLElement {
       const sc: DiffScorecard = computeDiffScorecard(this.baseGraph, this.activeDiff, this.appliedGraph);
       const fmtDelta = (n: number) => (n > 0 ? `+${n}` : String(n));
       left.append(
-        h('span', { class: 'ov-pill kind-diff' }, 'Diff impact'),
-        h('span', { class: `ov-metric ${sc.syncDelta < 0 ? 'm-good' : sc.syncDelta > 0 ? 'm-warn' : ''}` }, `Sync ${fmtDelta(sc.syncDelta)}`),
-        h('span', { class: `ov-metric ${sc.asyncDelta > 0 ? 'm-good' : ''}` }, `Async ${fmtDelta(sc.asyncDelta)}`)
+        h('span', { class: 'ov-pill kind-diff', title: this.activeDiff.title || 'Active architecture proposal' }, 'Diff impact'),
+        h(
+          'span',
+          {
+            class: `ov-metric ${sc.syncDelta < 0 ? 'm-good' : sc.syncDelta > 0 ? 'm-warn' : ''}`,
+            title: 'Net change in synchronous edges across the architecture graph'
+          },
+          `Sync ${fmtDelta(sc.syncDelta)}`
+        ),
+        h(
+          'span',
+          {
+            class: `ov-metric ${sc.asyncDelta > 0 ? 'm-good' : ''}`,
+            title: 'Net change in asynchronous queue/job edges across the architecture graph'
+          },
+          `Async ${fmtDelta(sc.asyncDelta)}`
+        )
       );
       if (sc.crossBoundaryDelta !== 0) {
         left.append(
-          h('span', { class: `ov-metric ${sc.crossBoundaryDelta < 0 ? 'm-good' : 'm-warn'}` }, `Cross-domain ${fmtDelta(sc.crossBoundaryDelta)}`)
+          h(
+            'span',
+            {
+              class: `ov-metric ${sc.crossBoundaryDelta < 0 ? 'm-good' : 'm-warn'}`,
+              title: 'Net change in edges crossing container boundaries'
+            },
+            `Cross-domain ${fmtDelta(sc.crossBoundaryDelta)}`
+          )
         );
       }
       if (sc.focusLabel && sc.reverseBlastBefore !== sc.reverseBlastAfter) {
@@ -3792,25 +3884,46 @@ export class CanopyMapElement extends HTMLElement {
         left.append(
           h(
             'span',
-            { class: `ov-metric ${improved ? 'm-good' : 'm-warn'}` },
+            {
+              class: `ov-metric ${improved ? 'm-good' : 'm-warn'}`,
+              title: `Behavioral units within 2 synchronous incoming hops of ${sc.focusLabel}: ${sc.reverseBlastBefore} before → ${sc.reverseBlastAfter} after`
+            },
             `2-hop sync blast ${sc.reverseBlastBefore}→${sc.reverseBlastAfter}`
           )
         );
       }
 
-      const blinkBtn = h(
-        'button',
-        {
-          type: 'button',
-          class: `ov-btn blink-btn${this.blinkAsIs ? ' active' : ''}`,
-          'data-action': 'blink-asis',
-          'aria-pressed': String(this.blinkAsIs),
-          title: 'Toggle in-place As-Is preview with zero layout shift'
-        },
-        this.blinkAsIs ? 'Viewing: As-Is' : 'Blink As-Is'
-      );
-      blinkBtn.addEventListener('click', () => this.setBlinkAsIs(!this.blinkAsIs));
-      right.appendChild(blinkBtn);
+      if (this.currentSlice.viewKind === 'overview') {
+        const diffTargetContainer = this.findPrimaryDiffContainer();
+        if (diffTargetContainer) {
+          const jumpBtn = h(
+            'button',
+            {
+              type: 'button',
+              class: 'ov-btn ov-jump-btn',
+              'data-action': 'jump-diff',
+              title: `Drill into ${diffTargetContainer} to inspect proposed and removed edges`
+            },
+            `Inspect diff: ${diffTargetContainer} →`
+          );
+          jumpBtn.addEventListener('click', () => void this.drillIntoContainer(diffTargetContainer));
+          right.appendChild(jumpBtn);
+        }
+      } else {
+        const blinkBtn = h(
+          'button',
+          {
+            type: 'button',
+            class: `ov-btn blink-btn${this.blinkAsIs ? ' active' : ''}`,
+            'data-action': 'blink-asis',
+            'aria-pressed': String(this.blinkAsIs),
+            title: 'Toggle in-place As-Is preview with zero layout shift'
+          },
+          this.blinkAsIs ? 'Viewing: As-Is' : 'Blink As-Is'
+        );
+        blinkBtn.addEventListener('click', () => this.setBlinkAsIs(!this.blinkAsIs));
+        right.appendChild(blinkBtn);
+      }
       this.overlayBarEl.replaceChildren(left, right);
       return;
     }
@@ -4064,6 +4177,18 @@ export class CanopyMapElement extends HTMLElement {
       });
 
     const list = h('div', { class: 'dir-list', role: 'list', 'aria-label': 'Container boundary health list' });
+    const listHead = h('div', { class: 'dir-head', 'aria-hidden': 'true' });
+    listHead.append(
+      h('span', {}, 'Container'),
+      h('span', { class: 'dir-head-r', title: 'Total units inside this container' }, 'Units'),
+      h('span', { class: 'dir-head-r', title: 'Percentage of edges staying internal to this container' }, 'Cohesion'),
+      h(
+        'span',
+        { class: 'dir-head-r', title: 'Incoming ← / outgoing → cross-boundary leaks and incoming external foreign keys' },
+        data.hasDatabaseTables ? 'Leaks · FKs' : 'Leaks'
+      )
+    );
+    list.appendChild(listHead);
     for (const c of rows.slice(0, 150)) {
       const rowBtn = h('button', {
         type: 'button',
@@ -4253,14 +4378,83 @@ export class CanopyMapElement extends HTMLElement {
     }
   }
 
+  private buildLegendPopover(): HTMLElement {
+    const pop = h('div', { class: 'legend-popover hidden', role: 'dialog', 'aria-label': 'Symbol legend and shortcuts' });
+    const head = h('div', { class: 'legend-title' });
+    const closeBtn = h('button', { type: 'button', class: 'ov-btn', 'aria-label': 'Close legend' }, '×');
+    closeBtn.addEventListener('click', () => this.toggleLegend(false));
+    head.append(h('span', {}, 'Legend & Shortcuts'), closeBtn);
+    pop.appendChild(head);
+
+    const rows: Array<[string, string, string?]> = [
+      ['⛁ table', 'Owned database table (strict 1:1 owner)'],
+      ['N rts · N vws', 'Folded single-owner routes & ERB/view templates'],
+      ['3↓ 2↑', 'Incoming (↓) and outgoing (↑) behavioral edges'],
+      ['+ dashed', 'Proposed unit or edge in active diff', 'k-add'],
+      ['− dashed', 'Removed edge or unit in active diff', 'k-del'],
+      ['Click card', 'Select or drill into container / neighborhood'],
+      ['/', 'Search any unit across the full graph'],
+      ['? / 0 / Esc', 'Toggle legend · Fit view · Clear selection']
+    ];
+    for (const [key, val, cls] of rows) {
+      const r = h('div', { class: 'legend-row' });
+      r.append(h('span', { class: `legend-key${cls ? ` ${cls}` : ''}` }, key), h('span', { class: 'legend-val' }, val));
+      pop.appendChild(r);
+    }
+    return pop;
+  }
+
+  private toggleLegend(force?: boolean): void {
+    this.showLegend = force !== undefined ? force : !this.showLegend;
+    this.legendPopoverEl.classList.toggle('hidden', !this.showLegend);
+    this.legendBtnEl.setAttribute('aria-pressed', String(this.showLegend));
+  }
+
+  private tooltipFor(sn: SliceNode): string {
+    const parts: string[] = [`${sn.label} (${sn.kind})`];
+    if (sn.facets?.table) parts.push(`Owns table: ${sn.facets.table}`);
+    if (sn.facets?.routes?.length || sn.facets?.views?.length) {
+      parts.push(`Folded plumbing: ${sn.facets.routes?.length ?? 0} routes, ${sn.facets.views?.length ?? 0} views`);
+    }
+    if (!sn.synthetic && (sn.degIn !== undefined || sn.degOut !== undefined)) {
+      parts.push(`Behavioral degree: ${sn.degIn ?? 0} incoming, ${sn.degOut ?? 0} outgoing`);
+    }
+    if (sn.boundary?.cursor) {
+      parts.push('Click to drill in');
+    } else if (!sn.synthetic) {
+      parts.push('Click to select · click again to focus neighborhood');
+    }
+    return parts.join(' · ');
+  }
+
+  private findPrimaryDiffContainer(): string | null {
+    const g = this.appliedGraph ?? this.baseGraph;
+    if (!g) return null;
+    for (const n of g.nodes) {
+      if (n.status && n.status !== 'existing') {
+        const c = n.memberships?.[this.groupingMode];
+        if (c) return c;
+      }
+    }
+    for (const e of g.edges) {
+      if (e.status && e.status !== 'existing') {
+        const tgt = g.nodes.find((n) => n.id === e.target);
+        const c = tgt?.memberships?.[this.groupingMode];
+        if (c) return c;
+      }
+    }
+    return null;
+  }
+
   fitToViewport(opts?: { allowShrink?: boolean; focusNodeIds?: string[] }): void {
     const rect = this.svgScene.getBoundingClientRect();
     const vw = rect.width || 800;
     const vh = rect.height || 500;
-    const hudH = this.hudTopEl?.offsetHeight || 32;
+    const hudInFlow = this.hudTopEl ? getComputedStyle(this.hudTopEl).position === 'relative' : false;
+    const hudH = hudInFlow ? 0 : (this.hudTopEl?.offsetHeight || 32);
     const padX = vw < 500 ? 14 : 24;
-    const padTop = Math.min(Math.max(48, hudH + 20), Math.floor(vh * 0.4));
-    const padBottom = 42;
+    const padTop = hudInFlow ? 16 : Math.min(Math.max(48, hudH + 20), Math.floor(vh * 0.4));
+    const padBottom = 44;
     const availH = Math.max(120, vh - padTop - padBottom);
     const fullScale = Math.min(1.15, (vw - padX * 2) / this.sceneBounds.width, availH / this.sceneBounds.height);
 
