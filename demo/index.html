@@ -11,7 +11,7 @@
     <div class="demo-brand">
       <span class="demo-mark" aria-hidden="true"></span>
       <strong>Canopy</strong>
-      <span class="demo-ver">v1.3</span>
+      <span class="demo-ver">0.1.0-alpha.0</span>
     </div>
 
     <div class="demo-group" role="group" aria-label="Dataset">
@@ -19,12 +19,14 @@
       <button type="button" class="demo-btn" data-dataset="monolith" aria-pressed="false">10k Stress</button>
       <button type="button" class="demo-btn" data-dataset="self" aria-pressed="false">Self-Index</button>
       <button type="button" class="demo-btn" data-dataset="small" aria-pressed="false">Small</button>
+      <button type="button" class="demo-btn" id="btn-load-json" title="Open any arch.graph.v1 JSON file (e.g. from canopy-index-ts or canopy-convert-woods)">Load JSON…</button>
+      <input type="file" id="file-load-json" accept=".json,application/json" class="hidden" aria-label="Load architecture graph JSON file">
     </div>
 
     <div class="demo-group" id="quick-jumps" role="group" aria-label="Quick jumps">
       <button type="button" class="demo-btn" data-jump="overview">Overview</button>
-      <button type="button" class="demo-btn" data-jump="diff">Entity052 (diff)</button>
-      <button type="button" class="demo-btn" data-jump="entity-hub">Entity001</button>
+      <button type="button" class="demo-btn" data-jump="diff">HelpDesk (diff)</button>
+      <button type="button" class="demo-btn" data-jump="entity-hub">Organization</button>
       <button type="button" class="demo-btn" data-jump="hub">AppRecord</button>
     </div>
 

@@ -1,10 +1,13 @@
-import { build } from 'esbuild';
-import { copyFileSync, mkdirSync, readFileSync } from 'node:fs';
-import { gzipSync } from 'node:zlib';
+import { execFileSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { gzipSync } from 'node:zlib';
+import { build } from 'esbuild';
 
+const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'));
 const distDir = resolve(process.cwd(), 'dist');
 mkdirSync(distDir, { recursive: true });
+rmSync(resolve(distDir, 'types'), { recursive: true, force: true });
 
 await Promise.all([
   // 1. Pure, DOM-free, zero-dependency headless core
@@ -36,11 +39,12 @@ await Promise.all([
   })
 ]);
 
-// 4. Direct vendored ELK layout worker (never re-mangled!) + external strict-CSP CSS
+// 4. Direct vendored ELK layout worker (never re-mangled!) + external strict-CSP CSS + .d.ts declarations
 copyFileSync(resolve(process.cwd(), 'node_modules/elkjs/lib/elk-worker.min.js'), resolve(distDir, 'canopy-layout.worker.js'));
 copyFileSync(resolve(process.cwd(), 'src/component/canopy.css'), resolve(distDir, 'canopy.css'));
+execFileSync(resolve(process.cwd(), 'node_modules/.bin/tsc'), ['-p', 'tsconfig.build.json'], { stdio: 'inherit' });
 
-console.log('\n=== Canopy v1.0 Production Bundle Sizes ===');
+console.log(`\n=== Canopy v${pkg.version} Production Bundle Sizes ===`);
 for (const file of [
   'canopy-core.esm.js',
   'canopy.esm.js',

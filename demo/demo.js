@@ -5,6 +5,7 @@ import {
   fromWoodsMapBlastOverlay,
   fromWoodsMapFlowOverlay,
   fromWoodsMapTimelineOverlay,
+  validateGraph,
   WOODS_MAP_ID_OPTIONS
 } from '/assets/canopy.esm.js';
 
@@ -15,6 +16,9 @@ const quickJumps = document.getElementById('quick-jumps');
 const overlayControls = document.getElementById('overlay-controls');
 const btnTheme = document.getElementById('btn-theme');
 const btnCvd = document.getElementById('btn-cvd');
+const btnLoadJson = document.getElementById('btn-load-json');
+const fileLoadJson = document.getElementById('file-load-json');
+const demoStage = document.querySelector('.demo-stage');
 const datasetBtns = [...document.querySelectorAll('[data-dataset]')];
 const jumpBtns = [...document.querySelectorAll('[data-jump]')];
 const overlayBtns = [...document.querySelectorAll('[data-overlay]')];
@@ -36,18 +40,18 @@ function enrichThicketGraph(graph) {
 
   const nCtrl = byIdent('Flows001Controller', 'controller')?.id;
   const nSvc = byIdent('FlowService001', 'service')?.id;
-  const nEnt2 = byIdent('Entity002', 'model')?.id;
-  const nEnt1 = byIdent('Entity001', 'model')?.id;
+  const nWorkspace = byIdent('Workspace', 'model')?.id;
+  const nOrg = byIdent('Organization', 'model')?.id;
   const nJob = byIdent('FlowJob001', 'job')?.id;
   const nMailer = byIdent('FixtureMailer001', 'mailer')?.id;
-  const nTable1Node = byIdent('table:entities_001', 'database_table');
-  const nTable2Node = byIdent('table:entities_002', 'database_table');
+  const nTable1Node = byIdent('table:organizations', 'database_table');
+  const nTable2Node = byIdent('table:workspaces', 'database_table');
   if (nTable1Node) nTable1Node.layer = 'external';
   if (nTable2Node) nTable2Node.layer = 'external';
   const nTable1 = nTable1Node?.id;
   const nTable2 = nTable2Node?.id;
 
-  if (nCtrl && nSvc && nEnt2 && nEnt1 && nJob && nMailer) {
+  if (nCtrl && nSvc && nWorkspace && nOrg && nJob && nMailer) {
     graph.flows = [
       {
         id: 'flow:thicket-flow-001',
@@ -60,10 +64,10 @@ function enrichThicketGraph(graph) {
         ],
         spans: [
           { id: 'sp1', parentId: null, order: 1, from: nCtrl, to: nSvc, kind: 'call', label: 'FlowService001.call(id)', evidence: 'static' },
-          { id: 'sp2', parentId: 'sp1', order: 1, from: nSvc, to: nEnt2, kind: 'call', label: 'Entity002.find + score+1', evidence: 'static' },
-          { id: 'sp3', parentId: 'sp1', order: 2, boundary: 'transaction', from: nSvc, to: nEnt1, kind: 'call', label: 'owner_001.update COMMIT', evidence: 'static' },
-          { id: 'sp4a', parentId: 'sp3', order: 1, fragment: 'par', triggerPhase: 'after_commit', from: nEnt1, to: nJob, kind: 'enqueue', branch: 'job', evidence: 'static' },
-          { id: 'sp4b', parentId: 'sp3', order: 2, fragment: 'opt', condition: 'notify?', triggerPhase: 'after_commit', from: nEnt1, to: nMailer, kind: 'enqueue', branch: 'mailer', evidence: 'inferred' },
+          { id: 'sp2', parentId: 'sp1', order: 1, from: nSvc, to: nWorkspace, kind: 'call', label: 'Workspace.find + score+1', evidence: 'static' },
+          { id: 'sp3', parentId: 'sp1', order: 2, boundary: 'transaction', from: nSvc, to: nOrg, kind: 'call', label: 'organization.update COMMIT', evidence: 'static' },
+          { id: 'sp4a', parentId: 'sp3', order: 1, fragment: 'par', triggerPhase: 'after_commit', from: nOrg, to: nJob, kind: 'enqueue', branch: 'job', evidence: 'static' },
+          { id: 'sp4b', parentId: 'sp3', order: 2, fragment: 'opt', condition: 'notify?', triggerPhase: 'after_commit', from: nOrg, to: nMailer, kind: 'enqueue', branch: 'mailer', evidence: 'inferred' },
           ...(nTable1 ? [{ id: 'sp5a', parentId: null, links: ['sp4a'], order: 1, from: nJob, to: nTable1, kind: 'call', label: 'update_columns(score)', branch: 'job', repeat: { kind: 'retry', max: 3 }, evidence: 'static' }] : []),
           ...(nTable2 ? [{ id: 'sp5b', parentId: null, links: ['sp4b'], order: 2, from: nMailer, to: nTable2, kind: 'call', label: 'record_delivery', branch: 'mailer', evidence: 'inferred' }] : [])
         ]
@@ -72,8 +76,8 @@ function enrichThicketGraph(graph) {
 
     graph.states = [
       {
-        id: 'sm:entity001',
-        ownerId: nEnt1,
+        id: 'sm:organization',
+        ownerId: nOrg,
         field: 'lifecycle',
         initial: 'pending',
         values: ['pending', 'active', 'archived', 'retired'],
@@ -87,39 +91,39 @@ function enrichThicketGraph(graph) {
     ];
   }
 
-  // Real proposal inside Entity052 cluster: decouple FlowService051 -> Entity052 via async FlowEventBus
-  const nSvc51 = byIdent('FlowService051', 'service')?.id;
-  const nEnt52 = byIdent('Entity052', 'model')?.id;
-  const oldEdge = graph.edges.find((e) => e.source === nSvc51 && e.target === nEnt52);
+  // Real proposal inside HelpDesk cluster: decouple FlowService050 -> HelpDesk via async HelpDeskEventBus
+  const nSvc50 = byIdent('FlowService050', 'service')?.id;
+  const nHelpDesk = byIdent('HelpDesk', 'model')?.id;
+  const oldEdge = graph.edges.find((e) => e.source === nSvc50 && e.target === nHelpDesk);
   let diff = null;
-  if (nSvc51 && nEnt52 && oldEdge) {
-    const busId = canopyNodeId('FlowEventBus', 'queue', WOODS_MAP_ID_OPTIONS);
+  if (nSvc50 && nHelpDesk && oldEdge) {
+    const busId = canopyNodeId('HelpDeskEventBus', 'queue', WOODS_MAP_ID_OPTIONS);
     diff = {
       schemaVersion: 'arch.diff.v1',
       baseGeneration: graph.generation,
-      title: 'Extract async FlowEventBus in Entity052',
+      title: 'Extract HelpDeskEventBus',
       author: { type: 'human', name: 'architect' },
       operations: [
         {
           opId: 'op_1',
           op: 'add_node',
-          rationale: 'Decouple FlowService051 from direct Entity052 mutations',
+          rationale: 'Decouple FlowService050 from direct HelpDesk mutations',
           node: {
             id: busId,
-            identifier: 'FlowEventBus',
-            label: 'FlowEventBus',
+            identifier: 'HelpDeskEventBus',
+            label: 'HelpDeskEventBus',
             type: 'queue',
             layer: 'async',
-            memberships: { domainCluster: 'Entity052', package: 'app/services', namespace: 'Entity052' }
+            memberships: { domainCluster: 'HelpDesk', package: 'app/services', namespace: 'HelpDesk' }
           }
         },
         {
           opId: 'op_2',
           op: 'add_edge',
-          rationale: 'Publish FlowEventBus message from FlowService051',
+          rationale: 'Publish HelpDeskEventBus message from FlowService050',
           edge: {
-            id: canopyEdgeId(['FlowService051', 'service'], 'enqueue', ['FlowEventBus', 'queue'], WOODS_MAP_ID_OPTIONS),
-            source: nSvc51,
+            id: canopyEdgeId(['FlowService050', 'service'], 'enqueue', ['HelpDeskEventBus', 'queue'], WOODS_MAP_ID_OPTIONS),
+            source: nSvc50,
             target: busId,
             via: 'enqueue',
             async: true
@@ -128,11 +132,11 @@ function enrichThicketGraph(graph) {
         {
           opId: 'op_3',
           op: 'add_edge',
-          rationale: 'Apply Entity052 score updates asynchronously',
+          rationale: 'Apply HelpDesk score updates asynchronously',
           edge: {
-            id: canopyEdgeId(['FlowEventBus', 'queue'], 'consume', ['Entity052', 'model'], WOODS_MAP_ID_OPTIONS),
+            id: canopyEdgeId(['HelpDeskEventBus', 'queue'], 'consume', ['HelpDesk', 'model'], WOODS_MAP_ID_OPTIONS),
             source: busId,
-            target: nEnt52,
+            target: nHelpDesk,
             via: 'consume',
             async: true
           }
@@ -340,8 +344,11 @@ function syncQuickJumpLabels(name) {
   const btnEntity = quickJumps.querySelector('[data-jump="entity-hub"]');
   const btnHub = quickJumps.querySelector('[data-jump="hub"]');
   if (name === 'thicket') {
-    if (btnDiff) btnDiff.textContent = 'Entity052 (diff)';
-    if (btnEntity) btnEntity.classList.remove('hidden');
+    if (btnDiff) btnDiff.textContent = 'HelpDesk (diff)';
+    if (btnEntity) {
+      btnEntity.textContent = 'Organization';
+      btnEntity.classList.remove('hidden');
+    }
     if (btnHub) btnHub.textContent = 'AppRecord';
   } else {
     if (btnDiff) btnDiff.textContent = 'Telemetry (diff)';
@@ -358,36 +365,39 @@ function syncOverlayButtons() {
 
 function buildThicketOverlays() {
   const blast = fromWoodsMapBlastOverlay({
-    label: 'Blast radius · Entity052',
-    focus: [['Entity052', 'model']],
+    label: 'Blast radius · HelpDesk',
+    focus: [['HelpDesk', 'model']],
     affected: [
-      { identifier: 'FlowService051', type: 'service', distance: 1, via: 'code_reference' },
-      { identifier: 'table:entities_052', type: 'database_table', distance: 1, via: 'table' },
-      { identifier: 'Flows011Controller', type: 'controller', distance: 2, via: 'code_reference' },
-      { identifier: 'Flows021Controller', type: 'controller', distance: 2, via: 'code_reference' },
-      { identifier: 'Flows001Controller', type: 'controller', distance: 2, via: 'code_reference' },
-      { identifier: 'FlowJob001', type: 'job', distance: 2, via: 'code_reference' }
+      { identifier: 'FlowService050', type: 'service', distance: 1, via: 'code_reference' },
+      { identifier: 'ServicePolicy', type: 'model', distance: 1, via: 'belongs_to' },
+      { identifier: 'TicketThread', type: 'model', distance: 1, via: 'belongs_to' },
+      { identifier: 'table:help_desks', type: 'database_table', distance: 1, via: 'table' },
+      { identifier: 'Flows010Controller', type: 'controller', distance: 2, via: 'code_reference' },
+      { identifier: 'Flows020Controller', type: 'controller', distance: 2, via: 'code_reference' },
+      { identifier: 'FlowJob050', type: 'job', distance: 2, via: 'code_reference' },
+      { identifier: 'FlowService052', type: 'service', distance: 2, via: 'code_reference' },
+      { identifier: 'FlowService055', type: 'service', distance: 2, via: 'code_reference' }
     ],
-    risk: [['FlowService051', 'service']]
+    risk: [['FlowService050', 'service']]
   });
 
   const flow = fromWoodsMapFlowOverlay({
-    entry_point: 'Flows011Controller#flow_051',
-    route: 'POST /flows/051',
+    entry_point: 'Flows010Controller#flow_010',
+    route: 'POST /flows/010',
     total: 4,
     steps: [
-      { position: 1, identifier: 'Flows011Controller', type: 'controller', from: null, to: null },
-      { position: 2, identifier: 'FlowService051', type: 'service', from: ['Flows011Controller', 'controller'], to: ['FlowService051', 'service'] },
-      { position: 3, identifier: 'Entity052', type: 'model', from: ['FlowService051', 'service'], to: ['Entity052', 'model'] },
-      { position: 4, identifier: 'FlowJob001', type: 'job', from: ['FlowService051', 'service'], to: ['FlowJob001', 'job'] }
+      { position: 1, identifier: 'Flows010Controller', type: 'controller', from: null, to: null },
+      { position: 2, identifier: 'FlowService050', type: 'service', from: ['Flows010Controller', 'controller'], to: ['FlowService050', 'service'] },
+      { position: 3, identifier: 'HelpDesk', type: 'model', from: ['FlowService050', 'service'], to: ['HelpDesk', 'model'] },
+      { position: 4, identifier: 'FlowJob050', type: 'job', from: ['FlowService050', 'service'], to: ['FlowJob050', 'job'] }
     ]
   });
 
   const timeline = fromWoodsMapTimelineOverlay([
-    { sha: 'a1b2c3d4', date: '2026-11-26', author: 'dev', message: 'Add Entity052 score index', units: [['Entity052', 'model'], ['table:entities_052', 'database_table']] },
-    { sha: 'b2c3d4e5', date: '2026-11-29', author: 'dev', message: 'Route Flows011Controller through FlowService051', units: [['Flows011Controller', 'controller'], ['FlowService051', 'service']] },
-    { sha: 'c3d4e5f6', date: '2026-12-01', author: 'dev', message: 'Enqueue FlowJob001 after score update', units: [['FlowService051', 'service'], ['FlowJob001', 'job']] },
-    { sha: 'd4e5f6a7', date: '2026-12-04', author: 'dev', message: 'Extract FlowEventBus queue proposal', units: [['FlowService051', 'service'], ['FlowEventBus', 'queue'], ['Entity052', 'model']] }
+    { sha: 'a1b2c3d4', date: '2026-11-26', author: 'dev', message: 'Add HelpDesk score index', units: [['HelpDesk', 'model'], ['table:help_desks', 'database_table']] },
+    { sha: 'b2c3d4e5', date: '2026-11-29', author: 'dev', message: 'Route Flows010Controller through FlowService050', units: [['Flows010Controller', 'controller'], ['FlowService050', 'service']] },
+    { sha: 'c3d4e5f6', date: '2026-12-01', author: 'dev', message: 'Enqueue FlowJob050 after score update', units: [['FlowService050', 'service'], ['FlowJob050', 'job']] },
+    { sha: 'd4e5f6a7', date: '2026-12-04', author: 'dev', message: 'Extract HelpDeskEventBus queue proposal', units: [['FlowService050', 'service'], ['HelpDeskEventBus', 'queue'], ['HelpDesk', 'model']] }
   ]);
 
   return { blast, flow, timeline };
@@ -454,9 +464,9 @@ for (const btn of jumpBtns) {
       await map.loadOverview();
     } else if (activeDataset === 'thicket') {
       if (btn.dataset.jump === 'diff') {
-        await map.drillIntoContainer('Entity052');
+        await map.drillIntoContainer('HelpDesk');
       } else if (btn.dataset.jump === 'entity-hub') {
-        await map.focusNeighborhood(canopyNodeId('Entity001', 'model', WOODS_MAP_ID_OPTIONS));
+        await map.focusNeighborhood(canopyNodeId('Organization', 'model', WOODS_MAP_ID_OPTIONS));
       } else if (btn.dataset.jump === 'hub') {
         await map.focusNeighborhood(canopyNodeId('ApplicationRecord', 'model', WOODS_MAP_ID_OPTIONS));
       }
@@ -481,8 +491,8 @@ for (const btn of overlayBtns) {
     activeOverlay = kind;
     syncOverlayButtons();
     await map.setView('architecture');
-    if (map.activeSlice?.scopeContainerId !== 'syn:grp:domainCluster:Entity052') {
-      await map.drillIntoContainer('Entity052');
+    if (map.activeSlice?.scopeContainerId !== 'syn:grp:domainCluster:HelpDesk') {
+      await map.drillIntoContainer('HelpDesk');
     }
     const overlays = buildThicketOverlays();
     if (kind === 'blast') map.setBlastOverlay(overlays.blast);
@@ -505,5 +515,51 @@ btnCvd.addEventListener('click', () => {
   if (next) map.setAttribute('data-cvd', 'on');
   else map.removeAttribute('data-cvd');
 });
+
+async function loadCustomGraphFile(file) {
+  try {
+    const parsed = JSON.parse(await file.text());
+    const check = validateGraph(parsed);
+    if (!check.valid) {
+      cspPill.classList.add('has-error');
+      cspText.textContent = `Invalid arch.graph.v1: ${check.issues[0]?.message ?? 'schema error'}`;
+      return;
+    }
+    cspPill.classList.remove('has-error');
+    cspText.textContent = `Loaded ${file.name} (${parsed.nodes.length.toLocaleString()} units) · CSP + TT: ${cspViolations} violations`;
+    activeDataset = 'custom';
+    activeOverlay = null;
+    syncOverlayButtons();
+    map.clearOverlays();
+    for (const b of datasetBtns) b.setAttribute('aria-pressed', 'false');
+    quickJumps.classList.add('hidden');
+    overlayControls.classList.add('hidden');
+    map.setAttribute('preset', parsed.preset || 'c4');
+    await map.setGraph(parsed, null);
+  } catch (err) {
+    cspPill.classList.add('has-error');
+    cspText.textContent = `JSON load failed: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+if (btnLoadJson && fileLoadJson) {
+  btnLoadJson.addEventListener('click', () => fileLoadJson.click());
+  fileLoadJson.addEventListener('change', () => {
+    const f = fileLoadJson.files?.[0];
+    if (f) void loadCustomGraphFile(f);
+    fileLoadJson.value = '';
+  });
+}
+
+if (demoStage) {
+  demoStage.addEventListener('dragover', (ev) => {
+    ev.preventDefault();
+  });
+  demoStage.addEventListener('drop', (ev) => {
+    ev.preventDefault();
+    const f = ev.dataTransfer?.files?.[0];
+    if (f?.name.endsWith('.json')) void loadCustomGraphFile(f);
+  });
+}
 
 void loadDataset('thicket');

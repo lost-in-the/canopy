@@ -123,6 +123,38 @@ export interface ArchGraphV1 {
 
 // ---------- arch.slice.v1 ----------
 
+export interface SliceNodeFacets {
+  table?: string;
+  routes?: string[];
+  views?: string[];
+  concerns?: string[];
+  parent?: string;
+  externalCount?: number;
+  foldedCount: number;
+}
+
+export interface HubPlateItem {
+  id: string;
+  identifier: string;
+  label: string;
+  degIn: number;
+  degOut: number;
+}
+
+export interface HubPlateTier {
+  id: string;
+  label: string;
+  items: HubPlateItem[];
+}
+
+export interface HubPlateData {
+  hubId: string;
+  hubLabel: string;
+  hubType: string;
+  totalSubclasses: number;
+  tiers: HubPlateTier[];
+}
+
 export interface SliceNode {
   id: string;
   label: string;
@@ -134,6 +166,9 @@ export interface SliceNode {
   parentId?: string | null;
   lane?: string;
   unitCount?: number;
+  degIn?: number;
+  degOut?: number;
+  facets?: SliceNodeFacets;
   status?: NodeStatus;
   badges?: string[];
   hot?: boolean;
@@ -178,6 +213,9 @@ export interface ArchSliceV1 {
   nodes: SliceNode[];
   edges: SliceEdge[];
   unloadedStubs: UnloadedStub[];
+  plumbingFoldedCount?: number;
+  hiddenExternalsCount?: number;
+  hubPlate?: HubPlateData;
   truncation: {
     truncated: boolean;
     totalUnits: number;
@@ -353,6 +391,42 @@ export interface PresetDefinition {
   label: string;
   kinds: Record<string, NodeKindStyle>;
   defaultKind: string;
+}
+
+export interface DiffScorecard {
+  syncDelta: number;
+  asyncDelta: number;
+  crossBoundaryDelta: number;
+  nodesAdded: number;
+  nodesRemoved: number;
+  focusLabel?: string;
+  reverseBlastBefore: number;
+  reverseBlastAfter: number;
+}
+
+export interface OverviewMatrixContainer {
+  name: string;
+  unitCount: number;
+  internalEdges: number;
+  leakIn: number;
+  leakOut: number;
+  cohesionPct: number;
+  tableCount: number;
+  externalFkCount: number;
+  hasChanges: boolean;
+  hot: boolean;
+}
+
+export interface OverviewMatrixData {
+  groupingMode: GroupingMode;
+  totalUnits: number;
+  totalContainers: number;
+  totalInternalEdges: number;
+  totalCrossEdges: number;
+  hasDatabaseTables: boolean;
+  containers: OverviewMatrixContainer[];
+  topMatrixNames: string[];
+  matrixCells: Array<{ row: number; col: number; weight: number; asyncCount: number }>;
 }
 
 export interface PathResult {

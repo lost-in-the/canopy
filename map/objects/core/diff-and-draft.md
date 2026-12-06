@@ -4,7 +4,7 @@ cluster: core
 universe: live
 status: verified
 verified_at: 2026-12-05
-commit: a3a9b6f
+commit: b8050e2
 entity: src/core/diff.ts
 description: ArchDiffV1 patch application, verification against a new snapshot, and interactive DiffDraft undo/redo editor
 ---
@@ -19,13 +19,13 @@ Proposals are structured, reviewable operation ledgers (`add_node`, `update_node
 
 ## Shape
 
-- Diff application & verification: `applyDiff(baseGraph, diff)` (detects `staleBase`, blocks reviving removed nodes and prototype-polluting patches, returns a distinct generation) and `verifyDiff(baseGraph, diff, newGraph)` (`src/core/diff.ts:32`, `src/core/diff.ts:410`).
+- Diff application, verification & architectural scorecard: `applyDiff(baseGraph, diff)` (detects `staleBase`, blocks reviving removed nodes and prototype-polluting patches, returns a distinct generation), `verifyDiff(baseGraph, diff, newGraph)` (`src/core/diff.ts:33`, `src/core/diff.ts:411`), and `computeDiffScorecard(baseGraph, diff, appliedGraph)` (`src/core/diff.ts:622`) computing dynamic `syncDelta`, `asyncDelta`, `crossBoundaryDelta`, `nodesAdded`, `nodesRemoved`, and live 2-hop synchronous reverse blast (`reverseBlastBefore` → `reverseBlastAfter`).
 - Interactive editor state: `DiffDraft`, `createDiffDraft()`, `draftToDiff()`, `draftUndo()`, `draftRedo()`, `draftAddNode()`, `draftUpdateNode()`, `draftMoveNode()`, `draftRemoveNode()`, `draftAddEdge()`, `draftRemoveEdge()`, `draftRewireEdge()`, `draftAddNote()`, `draftDeleteOp()`, `describeDiffOperation()` (`src/core/editor.ts:13-395`).
 - Schema & validation: `schemas/arch.diff.v1.schema.json` and `validateDiff()` (`src/core/validate.ts:207`).
 
 ## Connected to
 
-- **owns:** `ArchDiffV1`, `DiffDraft`, `ApplyDiffResult`, `VerifyDiffResult`
+- **owns:** `ArchDiffV1`, `DiffDraft`, `ApplyDiffResult`, `VerifyDiffResult`, `DiffScorecard`
 - **owned-by:** headless core (`src/core/index.ts`)
 - **joins:** [graph-and-ids.md](graph-and-ids.md) (patches `ArchGraphV1`), [slice-and-index.md](slice-and-index.md) (diff-incident units and edges prioritized in container slices), [canopy-map-element.md](../runtime/canopy-map-element.md) (`Propose` editor panel + `canopy-diff-change` event)
 - **looks-like-but-is-not:** `demo/demo.js` sample diff fixture (demo data only, not the diff engine)

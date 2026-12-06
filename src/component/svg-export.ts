@@ -131,6 +131,9 @@ export function buildStandaloneSvg(
       lbl.remove();
     }
   }
+  for (const lbl of clone.querySelectorAll('.edge-lbl-g.low-signal:not(.highlighted):not(.status-proposed):not(.status-removed)')) {
+    lbl.remove();
+  }
 
   // Sanitize any control chars in text nodes so XML is always valid
   for (const t of clone.querySelectorAll('text')) {
@@ -156,10 +159,14 @@ export function buildStandaloneSvg(
   }
 
   for (const el of clone.querySelectorAll('.card-rect')) {
-    const accent = accentForElement(el, presetId, palette);
+    const isChromatic =
+      el.classList.contains('status-proposed') ||
+      el.classList.contains('status-modified') ||
+      el.classList.contains('status-removed');
+    const stroke = isChromatic ? accentForElement(el, presetId, palette) : palette.rule;
     el.setAttribute('fill', el.classList.contains('kind-tail') ? palette.surface : palette.bg);
-    el.setAttribute('stroke', accent);
-    el.setAttribute('stroke-width', el.classList.contains('status-proposed') ? '1.75' : '1.25');
+    el.setAttribute('stroke', stroke);
+    el.setAttribute('stroke-width', el.classList.contains('status-proposed') ? '1.85' : '1.25');
     if (el.classList.contains('kind-external') || el.classList.contains('status-proposed') || el.classList.contains('status-removed')) {
       el.setAttribute('stroke-dasharray', '4 3');
     }

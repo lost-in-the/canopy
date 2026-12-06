@@ -12,12 +12,24 @@
   "bugs": {
     "url": "https://github.com/lost-in-the/canopy/issues"
   },
+  "types": "./dist/types/index.d.ts",
+  "bin": {
+    "canopy-convert-woods": "./scripts/convert-woods.mjs",
+    "canopy-index-ts": "./scripts/index-ts.mjs"
+  },
   "exports": {
-    ".": "./dist/canopy.esm.js",
-    "./core": "./dist/canopy-core.esm.js",
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/canopy.esm.js"
+    },
+    "./core": {
+      "types": "./dist/types/core/index.d.ts",
+      "import": "./dist/canopy-core.esm.js"
+    },
     "./styles": "./dist/canopy.css",
     "./workers/index": "./dist/canopy-index.worker.js",
-    "./workers/layout": "./dist/canopy-layout.worker.js"
+    "./workers/layout": "./dist/canopy-layout.worker.js",
+    "./schemas/*": "./schemas/*"
   },
   "files": [
     "dist/canopy.esm.js",
@@ -25,8 +37,12 @@
     "dist/canopy.css",
     "dist/canopy-index.worker.js",
     "dist/canopy-layout.worker.js",
+    "dist/types/",
+    "schemas/",
+    "scripts/convert-woods.mjs",
+    "scripts/index-ts.mjs",
     "README.md",
-    "docs/"
+    "LICENSE"
   ],
   "engines": {
     "node": ">=20"

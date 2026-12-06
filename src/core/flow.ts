@@ -289,7 +289,7 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
   }
 
   const laneW = 192;
-  const laneGap = 176;
+  const laneGap = 204;
   const cardW = 172;
   const cardH = 84;
   const rowGap = 48;
@@ -327,7 +327,7 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
         label: n?.label ?? n?.identifier.split('::').pop() ?? id,
         kind: n?.type ?? 'service',
         lane: lane.id,
-        sub: branch ? `branch: ${branch}` : (n?.type ?? 'unit'),
+        sub: branch ? `branch: ${branch}` : '',
         x: lane.x + Math.floor((lane.width - cardW) / 2),
         y: startY + rIdx * (cardH + rowGap),
         width: cardW,
@@ -391,14 +391,15 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
         const tx = t.x;
         const ty = t.y + Math.floor(t.height / 2);
         const isForkEdge = Boolean(wave.isFork && forkJunctionX > 0);
-        const bendX = isForkEdge ? forkJunctionX : Math.round(sx + (tx - sx) * 0.28);
+        const bendX = isForkEdge ? forkJunctionX : sx + 36;
         if (sy === ty) {
           points = [{ x: sx, y: sy }, { x: tx, y: ty }];
-          labelPos = { x: Math.round((sx + tx) / 2), y: sy - 16 };
+          const armStart = isForkEdge ? forkJunctionX + 34 : sx;
+          labelPos = { x: Math.round((armStart + tx) / 2), y: sy - 16 };
         } else {
           points = [{ x: sx, y: sy }, { x: bendX, y: sy }, { x: bendX, y: ty }, { x: tx, y: ty }];
           // Center label cleanly in the open horizontal arm (clear of FORK badge AND target card)
-          const armStart = isForkEdge ? bendX + 28 : bendX;
+          const armStart = isForkEdge ? forkJunctionX + 34 : bendX;
           labelPos = {
             x: Math.round((armStart + tx) / 2),
             y: ty < sy ? ty - 16 : ty + 18

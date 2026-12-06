@@ -6,6 +6,7 @@ import type {
   ArchGraphV1,
   ArchNode,
   DiffNote,
+  DiffScorecard,
   OpApplyResult,
   OpVerifyResult,
   VerifyDiffResult
@@ -608,5 +609,118 @@ export function verifyDiff(baseGraph: ArchGraphV1, diff: ArchDiffV1, newGraph: A
     allRealized: summary.unrealized === 0 && summary.partial === 0,
     summary,
     results
+  };
+}
+
+/**
+ * Dynamically computes a quantitative Architectural Delta Scorecard between `baseGraph`
+ * and `appliedGraph` for an `arch.diff.v1` proposal (zero hardcoded numbers).
+ *
+ * Synchronous reverse blast traverses only live, non-async incoming edges up to 2 hops,
+ * so decoupling a synchronous call behind an async queue accurately reflects the blast reduction.
+ */
+export function computeDiffScorecard(
+  baseGraph: ArchGraphV1,
+  diff: ArchDiffV1,
+  appliedGraph: ArchGraphV1
+): DiffScorecard {
+  const countMetrics = (g: ArchGraphV1) => {
+    const clusterOf = new Map<string, string>();
+    for (const n of g.nodes) {
+      if (n.status === 'removed') continue;
+      clusterOf.set(n.id, n.memberships?.domainCluster ?? '');
+    }
+    let sync = 0;
+    let asyncEdges = 0;
+    let crossBoundary = 0;
+    for (const e of g.edges) {
+      if (e.status === 'removed') continue;
+      if (e.async) asyncEdges++;
+      else sync++;
+      const sc = clusterOf.get(e.source);
+      const tc = clusterOf.get(e.target);
+      if (sc && tc && sc !== tc) crossBoundary++;
+    }
+    return { sync, asyncEdges, crossBoundary };
+  };
+
+  const baseM = countMetrics(baseGraph);
+  const appM = countMetrics(appliedGraph);
+
+  let nodesAdded = 0;
+  let nodesRemoved = 0;
+  for (const n of appliedGraph.nodes) {
+    if (n.status === 'proposed') nodesAdded++;
+    else if (n.status === 'removed') nodesRemoved++;
+  }
+
+  // Pick primary target of the diff (target of first removed/rewired edge, else first modified/proposed node)
+  let focusId: string | null = null;
+  for (const op of diff.operations) {
+    if (op.op === 'remove_edge' || op.op === 'rewire_edge') {
+      const baseEdge = baseGraph.edges.find((e) => e.id === op.edgeId);
+      if (baseEdge) {
+        focusId = baseEdge.target;
+        break;
+      }
+    }
+  }
+  if (!focusId) {
+    for (const op of diff.operations) {
+      if (op.op === 'add_edge') { focusId = op.edge.target; break; }
+      if (op.op === 'update_node' || op.op === 'move_node' || op.op === 'remove_node') { focusId = op.nodeId; break; }
+      if (op.op === 'add_node') { focusId = op.node.id; break; }
+    }
+  }
+
+  const syncReverseBlast = (g: ArchGraphV1, startId: string | null, maxHops = 2): number => {
+    if (!startId) return 0;
+    const liveNodes = new Set(g.nodes.filter((n) => n.status !== 'removed').map((n) => n.id));
+    if (!liveNodes.has(startId)) return 0;
+    const revAdj = new Map<string, string[]>();
+    for (const e of g.edges) {
+      if (e.status === 'removed' || e.async) continue;
+      if (
+        e.via === 'inheritance' ||
+        e.via === 'route_dispatch' ||
+        e.via === 'view_render' ||
+        e.via === 'table' ||
+        e.via === 'drawn_in'
+      ) continue;
+      if (!liveNodes.has(e.source) || !liveNodes.has(e.target)) continue;
+      let list = revAdj.get(e.target);
+      if (!list) { list = []; revAdj.set(e.target, list); }
+      list.push(e.source);
+    }
+    const dist = new Map<string, number>([[startId, 0]]);
+    const queue: string[] = [startId];
+    let head = 0;
+    while (head < queue.length) {
+      const cur = queue[head++]!;
+      const d = dist.get(cur)!;
+      if (d >= maxHops) continue;
+      for (const prev of revAdj.get(cur) ?? []) {
+        if (!dist.has(prev)) {
+          dist.set(prev, d + 1);
+          queue.push(prev);
+        }
+      }
+    }
+    return Math.max(0, dist.size - 1);
+  };
+
+  const focusNode = focusId
+    ? appliedGraph.nodes.find((n) => n.id === focusId) ?? baseGraph.nodes.find((n) => n.id === focusId)
+    : undefined;
+
+  return {
+    syncDelta: appM.sync - baseM.sync,
+    asyncDelta: appM.asyncEdges - baseM.asyncEdges,
+    crossBoundaryDelta: appM.crossBoundary - baseM.crossBoundary,
+    nodesAdded,
+    nodesRemoved,
+    focusLabel: focusNode ? (focusNode.label ?? focusNode.identifier) : undefined,
+    reverseBlastBefore: syncReverseBlast(baseGraph, focusId, 2),
+    reverseBlastAfter: syncReverseBlast(appliedGraph, focusId, 2)
   };
 }

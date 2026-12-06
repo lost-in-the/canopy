@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright-core';
 
+const pkg = JSON.parse(readFileSync(resolve(process.cwd(), 'package.json'), 'utf8'));
 const distDir = resolve(process.cwd(), 'dist');
 const DIGEST = 'v11digest9876';
 const ALLOWED_ASSETS = new Set([
@@ -454,8 +455,52 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       const timelineHitCount = sr.querySelectorAll('.node-g.ov-timeline').length;
 
       map.clearOverlays();
-      const overlayBarHiddenAfterClear = sr.querySelector('.overlay-bar')?.classList.contains('hidden') ?? false;
-      return { diffFocusCards, blastFocusCount, blastD1Count, flowCurCount, timelineHitCount, overlayBarHiddenAfterClear };
+      // In Diff mode, overlay bar shows live Diff Scorecard + Blink As-Is toggle (with real contrast!)
+      sr.querySelector('[data-action="blink-asis"]')?.click();
+      const activeBlinkBtn = sr.querySelector('[data-action="blink-asis"]');
+      const blinkActive = sr.querySelector('svg.scene')?.classList.contains('blink-asis') ?? false;
+      const blinkStyle = activeBlinkBtn ? getComputedStyle(activeBlinkBtn) : null;
+      const blinkContrastOk = Boolean(
+        blinkStyle?.color &&
+        blinkStyle.backgroundColor &&
+        blinkStyle.color !== blinkStyle.backgroundColor
+      );
+      activeBlinkBtn?.click();
+
+      // CVD Safe visibly changes proposed/removed palette tokens
+      const freshBefore = getComputedStyle(map).getPropertyValue('--c-fresh').trim();
+      map.setAttribute('data-cvd', 'on');
+      const freshCvd = getComputedStyle(map).getPropertyValue('--c-fresh').trim();
+      map.removeAttribute('data-cvd');
+      const cvdChanged = Boolean(freshBefore && freshCvd && freshBefore !== freshCvd);
+
+      // ? Legend popover opens & closes cleanly
+      sr.querySelector('[data-action="toggle-legend"]')?.click();
+      const legendOpened = !(sr.querySelector('.legend-popover')?.classList.contains('hidden') ?? true);
+      sr.querySelector('[data-action="toggle-legend"]')?.click();
+
+      // Overview Matrix & Boundaries toggle (pure SVG DSM + column headers + all-containers list, 0 CSP violations)
+      await map.loadOverview();
+      await map.setOverviewMatrixMode(true);
+      const dsmVisible = !(sr.querySelector('.atlas-layer')?.classList.contains('hidden') ?? true);
+      const dsmRowCount = sr.querySelectorAll('.dir-row').length;
+      const dsmHasHeaders = Boolean(sr.querySelector('.dir-head'));
+      await map.setOverviewMatrixMode(false);
+
+      return {
+        diffFocusCards,
+        blastFocusCount,
+        blastD1Count,
+        flowCurCount,
+        timelineHitCount,
+        blinkActive,
+        blinkContrastOk,
+        cvdChanged,
+        legendOpened,
+        dsmVisible,
+        dsmRowCount,
+        dsmHasHeaders
+      };
     });
 
     // Save a dedicated v1.2 editor screenshot when requested, then restore Flow shot if requested
@@ -509,13 +554,13 @@ try {
     '?units=1500'
   );
 
-  console.log('\n================ CANOPY v1.2 E2E, CSP & TRUSTED TYPES ================');
+  console.log(`\n================ CANOPY v${pkg.version} E2E, CSP & TRUSTED TYPES ================`);
   console.log('\n1)', strictTT.label);
   console.log('   CSP + Trusted Types violations:', strictTT.result.cspViolations.length);
   console.log('   Console errors:', strictTT.consoleErrors.length, strictTT.consoleErrors);
   console.log('   ARIA Shadow DOM keyboard check:', JSON.stringify(strictTT.ariaCheck));
-  console.log('   v1.2 Interactive Editor check:', JSON.stringify(strictTT.editorCheck));
-  console.log('   v1.3 Overlays & Diff Focus check:', JSON.stringify(strictTT.overlayCheck));
+  console.log('   Interactive Editor check:', JSON.stringify(strictTT.editorCheck));
+  console.log('   Overlays, Contrast, CVD & DSM check:', JSON.stringify(strictTT.overlayCheck));
   console.log('   Metrics:', JSON.stringify(strictTT.result, null, 2));
 
   console.log('\n2)', blockedRes.label);
@@ -560,15 +605,21 @@ try {
     strictTT.overlayCheck.blastD1Count === 1 &&
     strictTT.overlayCheck.flowCurCount === 1 &&
     strictTT.overlayCheck.timelineHitCount === 2 &&
-    strictTT.overlayCheck.overlayBarHiddenAfterClear &&
+    strictTT.overlayCheck.blinkActive &&
+    strictTT.overlayCheck.blinkContrastOk &&
+    strictTT.overlayCheck.cvdChanged &&
+    strictTT.overlayCheck.legendOpened &&
+    strictTT.overlayCheck.dsmVisible &&
+    strictTT.overlayCheck.dsmRowCount >= 10 &&
+    strictTT.overlayCheck.dsmHasHeaders &&
     blockedRes.result.overview.engine === 'grid-fallback' &&
     onlyWorkerViolations;
 
   if (!ok) {
-    console.error('\nv1.2 E2E & TRUSTED TYPES ACCEPTANCE FAILED!');
+    console.error(`\nv${pkg.version} E2E & TRUSTED TYPES ACCEPTANCE FAILED!`);
     process.exit(1);
   }
-  console.log('\nALL v1.2 E2E, STRICT-CSP & TRUSTED TYPES ACCEPTANCE GATES PASSED!');
+  console.log(`\nALL v${pkg.version} E2E, STRICT-CSP & TRUSTED TYPES ACCEPTANCE GATES PASSED!`);
 } finally {
   await browser.close();
 }
