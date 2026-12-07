@@ -1,41 +1,22 @@
 import {
   applyDiff,
   buildConfluentHubBuses,
-  computeDiffScorecard,
   createDiffDraft,
   decodeContainerCursor,
-  describeDiffOperation,
-  draftAddEdge,
-  draftAddNode,
-  draftAddNote,
   draftCanRedo,
   draftCanUndo,
-  draftDeleteOp,
-  draftMoveNode,
   draftRedo,
-  draftRemoveEdge,
-  draftRemoveNode,
   draftReset,
-  draftRewireEdge,
   draftSetMeta,
   draftToDiff,
   draftUndo,
-  draftUpdateNode,
   evaluateFlow,
-  getPreset,
   GraphIndex,
-  layoutFlowLanes,
-  layoutFlowSequence,
-  layoutStateMachine,
   placeEdgeLabelsDeterministically,
   resolveBlastOverlay,
   resolveFlowOverlay,
   resolveKindStyle,
   resolveTimelineWindow,
-  toMarkdown,
-  toMermaid,
-  toMermaidSequence,
-  toMermaidState,
   type ArchBlastOverlay,
   type ArchDiffV1,
   type ArchFlowOverlay,
@@ -46,7 +27,6 @@ import {
   type DataProvider,
   type DiffDraft,
   type DiffNote,
-  type DiffScorecard,
   type EvaluatedFlow,
   type GroupingMode,
   type OpApplyResult,
@@ -57,95 +37,22 @@ import {
   type SliceNode,
   type VerifyDiffResult
 } from '../core/index.ts';
+import { drawCardSvg, h, roundedOrthoPath, svgEl, truncateText } from './dom.ts';
 import { CardMeasurer, ElkLayoutClient, type LayoutResult } from './layout-client.ts';
+import { type EditorPanelContext, renderEditorBodyView, renderEditorLedgerView, renderEditorPanelView } from './render-editor.ts';
+import { buildLegendPopover, renderAtlasMatrix, renderHubPlate } from './render-layers.ts';
+import { formatExportText, renderOutlinePanel } from './render-outline.ts';
+import { renderOverlayBarView } from './render-overlays.ts';
+import {
+  renderBranchingFlowView,
+  renderSequenceViewLayer,
+  renderStateViewLayer,
+  smoothCruise
+} from './render-views.ts';
 import { buildStandaloneSvg, renderSvgToPngDataUrl } from './svg-export.ts';
 import { createSameOriginWorker } from './trusted-worker.ts';
 
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
 type ActiveViewMode = 'architecture' | 'flow' | 'sequence' | 'state';
-
-const GLYPHS: Record<string, string> = {
-  domain: 'M2 2h3.5v3.5H2z M6.5 2H10v3.5H6.5z M2 6.5h3.5V10H2z M6.5 6.5H10V10H6.5z',
-  controller: 'M2 6h7 M6 2.5L9.5 6L6 9.5',
-  service: 'M6 1.8l1.2 2.8L10 6 7.2 7.4 6 10.2 4.8 7.4 2 6l2.8-1.4z',
-  model: 'M2.5 3.5c0-1 1.6-1.7 3.5-1.7s3.5.7 3.5 1.7v5c0 1-1.6 1.7-3.5 1.7s-3.5-.7-3.5-1.7z M2.5 3.5c0 1 1.6 1.7 3.5 1.7s3.5-.7 3.5-1.7',
-  job: 'M6.8 1.5L3 6.5h3L5.2 10.5L9 5.5H6z',
-  queue: 'M2 3.5h8 M2 6h8 M2 8.5h8',
-  external: 'M6 1.8a4.2 4.2 0 1 0 0 8.4a4.2 4.2 0 1 0 0-8.4 M2 6h8 M6 1.8c1.4 1.3 1.4 7.1 0 8.4',
-  proposed: 'M6 2.2v7.6 M2.2 6h7.6',
-  tail: 'M2.5 6h1.2 M5.4 6h1.2 M8.3 6h1.2'
-};
-
-function h<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  attrs: Record<string, string> = {},
-  text?: string
-): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
-  if (text !== undefined) el.textContent = text;
-  return el;
-}
-
-function svgEl(tag: string, attrs: Record<string, string | number> = {}, text?: string): SVGElement {
-  const el = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-  if (text !== undefined) el.textContent = text;
-  return el;
-}
-
-function truncateText(text: string, maxChars: number): string {
-  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
-}
-
-/** Converts an orthogonal polyline into a smooth SVG path with clamped quadratic corner fillets. */
-function roundedOrthoPath(points: Array<{ x: number; y: number }>, radius = 8): string {
-  if (points.length === 0) return '';
-  // Collapse duplicate/collinear intermediate points so corners always get full fillet radius
-  const clean: Array<{ x: number; y: number }> = [points[0]!];
-  for (let i = 1; i < points.length; i++) {
-    const p = points[i]!;
-    const prev = clean[clean.length - 1]!;
-    if (Math.hypot(p.x - prev.x, p.y - prev.y) < 0.5) continue;
-    if (clean.length >= 2) {
-      const a = clean[clean.length - 2]!;
-      const dx1 = prev.x - a.x;
-      const dy1 = prev.y - a.y;
-      const dx2 = p.x - prev.x;
-      const dy2 = p.y - prev.y;
-      if (Math.abs(dx1 * dy2 - dy1 * dx2) < 0.5 && dx1 * dx2 + dy1 * dy2 >= 0) {
-        clean[clean.length - 1] = p;
-        continue;
-      }
-    }
-    clean.push(p);
-  }
-  if (clean.length === 1) return `M ${clean[0]!.x} ${clean[0]!.y}`;
-  if (clean.length === 2) return `M ${clean[0]!.x} ${clean[0]!.y} L ${clean[1]!.x} ${clean[1]!.y}`;
-
-  const parts: string[] = [`M ${clean[0]!.x} ${clean[0]!.y}`];
-  for (let i = 1; i < clean.length - 1; i++) {
-    const prev = clean[i - 1]!;
-    const curr = clean[i]!;
-    const next = clean[i + 1]!;
-    const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-    const d2 = Math.hypot(next.x - curr.x, next.y - curr.y);
-    const r = Math.min(radius, d1 / 2, d2 / 2);
-    if (r < 1) {
-      parts.push(`L ${curr.x} ${curr.y}`);
-      continue;
-    }
-    const p1x = curr.x - ((curr.x - prev.x) / d1) * r;
-    const p1y = curr.y - ((curr.y - prev.y) / d1) * r;
-    const p2x = curr.x + ((next.x - curr.x) / d2) * r;
-    const p2y = curr.y + ((next.y - curr.y) / d2) * r;
-    parts.push(`L ${p1x.toFixed(1)} ${p1y.toFixed(1)} Q ${curr.x} ${curr.y} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`);
-  }
-  const last = clean[clean.length - 1]!;
-  parts.push(`L ${last.x} ${last.y}`);
-  return parts.join(' ');
-}
 
 export class CanopyMapElement extends HTMLElement {
   static get observedAttributes() {
@@ -239,6 +146,11 @@ export class CanopyMapElement extends HTMLElement {
   private pinnedEdgeId: string | null = null;
   private hoveredBusId: string | null = null;
   private pinnedBusId: string | null = null;
+  private lastHoverSignature = '';
+  private pickMode = false;
+  private pickedNodeIds = new Set<string>();
+  private typeFilter: Set<string> | null = null;
+  private viaFilter: Set<string> | null = null;
   private hoverLeaveTimer: ReturnType<typeof setTimeout> | null = null;
   private activeBuses: ConfluentBusGroup[] = [];
   private activeBusConsumedCount = 0;
@@ -654,7 +566,7 @@ export class CanopyMapElement extends HTMLElement {
     this.expandBtnEl.addEventListener('click', () => this.setExpanded(!this.isExpanded));
     zoomHud.append(this.resetLayoutBtnEl, btnOut, btnFit, btnIn, this.legendBtnEl, this.expandBtnEl);
 
-    this.legendPopoverEl = this.buildLegendPopover();
+    this.legendPopoverEl = buildLegendPopover(() => this.toggleLegend(false));
     this.hubPlateLayerEl = h('div', { class: 'hub-plate-layer hidden', role: 'region', 'aria-label': 'Gravity-tiered inheritance subclasses' });
     this.atlasLayerEl = h('div', { class: 'atlas-layer hidden', role: 'region', 'aria-label': 'Container coupling matrix and boundary health' });
     this.viewportEl.append(hudTop, this.svgScene, this.hubPlateLayerEl, this.atlasLayerEl, this.legendPopoverEl, zoomHud);
@@ -1417,6 +1329,62 @@ export class CanopyMapElement extends HTMLElement {
     this.renderOverlayBar();
   }
 
+  /** Toggle multi-unit pick mode (e.g. for Guide context selection). */
+  setPickMode(enabled: boolean): void {
+    this.pickMode = enabled;
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
+  }
+
+  /** Replace the picked unit IDs and update canvas styling. */
+  setPickedNodes(nodeIds: string[]): void {
+    this.pickedNodeIds = new Set(nodeIds);
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
+  }
+
+  /** Return currently picked unit IDs in insertion order. */
+  getPickedNodes(): string[] {
+    return [...this.pickedNodeIds];
+  }
+
+  /** Externally highlight a node (e.g. when hovering a row in a host edge table). */
+  highlightNode(nodeId: string | null): void {
+    this.cancelHoverLeave();
+    this.hoveredEdgeId = null;
+    this.hoveredBusId = null;
+    this.hoveredNodeId = nodeId;
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
+  }
+
+  /** Externally highlight an edge (e.g. when hovering a row in a host edge table). */
+  highlightEdge(edgeId: string | null): void {
+    this.cancelHoverLeave();
+    this.hoveredNodeId = null;
+    this.hoveredBusId = null;
+    this.hoveredEdgeId = edgeId;
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
+  }
+
+  /** Live filter visible nodes by unit type/kind; pass null or [] to clear. */
+  setTypeFilter(types: string[] | null): void {
+    const normalized = (types ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
+    this.typeFilter = normalized.length > 0 ? new Set(normalized) : null;
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
+  }
+
+  /** Live filter visible edges by `via` relation; pass null or [] to clear. */
+  setViaFilter(vias: string[] | null): void {
+    const normalized = (vias ?? []).map((v) => v.trim().toLowerCase()).filter(Boolean);
+    this.viaFilter = normalized.length > 0 ? new Set(normalized) : null;
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
+  }
+
+  /** Clear all live type and via slice filters. */
+  clearFilters(): void {
+    this.typeFilter = null;
+    this.viaFilter = null;
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
+  }
+
   async setOverviewMatrixMode(enabled: boolean): Promise<void> {
     if (this.provider) return;
     this.showOverviewMatrix = enabled;
@@ -1684,7 +1652,7 @@ export class CanopyMapElement extends HTMLElement {
     this.blinkAsIs = false;
     this.svgScene.classList.remove('blink-asis');
     this.renderOverlayBar();
-    this.applyHighlightClasses();
+    this.applyHighlightClasses(false);
 
     // Smart readable viewport fit: clamp automatic zoom >= READABLE_ZOOM centered on diff / overlay / hub focus
     this.fitSmart();
@@ -1703,6 +1671,8 @@ export class CanopyMapElement extends HTMLElement {
     this.dispatchEvent(new CustomEvent('canopy:rendered', {
       detail: { view: 'architecture', slice, layout, generation: slice.generation }
     }));
+    // Emit cleared hover after commit completes so host listeners switching views cannot be overwritten
+    this.emitHoverChangeIfNeeded();
     return true;
   }
 
@@ -1779,46 +1749,7 @@ export class CanopyMapElement extends HTMLElement {
     hot?: boolean;
     extraClass?: string;
   }): SVGGElement {
-    const style = resolveKindStyle(this.presetId, opts.kind);
-    const statusCls = opts.status && opts.status !== 'existing' ? ` status-${opts.status}` : '';
-    const kindCls = `kind-${opts.kind}`;
-    const g = svgEl('g', {
-      class: `node-g${statusCls}${opts.extraClass ? ` ${opts.extraClass}` : ''}`,
-      'data-node-id': opts.id,
-      transform: `translate(${opts.x}, ${opts.y})`
-    }) as SVGGElement;
-
-    g.appendChild(svgEl('rect', {
-      x: 0, y: 0, width: opts.width, height: opts.height, rx: 8, ry: 8,
-      'data-kind': opts.kind,
-      class: `card-rect ${kindCls}${statusCls}`
-    }));
-
-    g.appendChild(svgEl('rect', {
-      x: 9, y: 9, width: 17, height: 17, 'data-kind': opts.kind, class: `chip-bg ${kindCls}${statusCls}`
-    }));
-    const glyphG = svgEl('g', { transform: 'translate(11.5, 11.5)' });
-    glyphG.appendChild(svgEl('path', {
-      d: GLYPHS[opts.status === 'proposed' ? 'proposed' : style.glyph] ?? GLYPHS.domain!,
-      'data-kind': opts.kind,
-      class: `chip-glyph ${kindCls}${statusCls}`
-    }));
-    g.appendChild(glyphG);
-
-    const maxChars = Math.max(14, Math.floor((opts.width - 18) / 6.7));
-    g.appendChild(svgEl('text', { x: 31, y: 20.5, class: 't-eyebrow' }, truncateText(opts.eyebrow, maxChars)));
-    g.appendChild(svgEl('text', { x: 10, y: 40, class: 't-title' }, truncateText(opts.title, maxChars)));
-    if (opts.sub) {
-      g.appendChild(svgEl('text', { x: 10, y: 55, class: 't-sub' }, truncateText(opts.sub, maxChars + 4)));
-    }
-    if (opts.badge && opts.height >= 72) {
-      const bText = truncateText(opts.badge, maxChars + 2);
-      const bw = Math.min(opts.width - 20, bText.length * 5.8 + 14);
-      const bMod = opts.status === 'proposed' ? ' proposed' : opts.hot ? ' hot' : '';
-      g.appendChild(svgEl('rect', { x: 10, y: opts.height - 22, width: bw, height: 15, rx: 4, class: `badge-rect${bMod}` }));
-      g.appendChild(svgEl('text', { x: 16, y: opts.height - 11.5, class: `badge-text${bMod}` }, bText));
-    }
-    return g;
+    return drawCardSvg({ presetId: this.presetId, ...opts });
   }
 
   private renderArchitectureSvg(slice: ArchSliceV1, layout: LayoutResult): void {
@@ -2148,16 +2079,16 @@ export class CanopyMapElement extends HTMLElement {
         this.hoveredNodeId = null;
         this.applyHighlightClasses();
       });
-      g.addEventListener('click', () => {
+      g.addEventListener('click', (ev) => {
         if (this.didDrag) { this.didDrag = false; return; }
         this.pinnedEdgeId = null;
         this.pinnedBusId = null;
-        this.handleNodeActivation(sn);
+        this.handleNodeActivation(sn, ev);
       });
       this.nodesG.appendChild(g);
     }
 
-    this.applyHighlightClasses();
+    this.applyHighlightClasses(false);
   }
 
   // ---------- v1.1 Branching Flow / Lanes View ----------
@@ -2177,160 +2108,47 @@ export class CanopyMapElement extends HTMLElement {
     this.clearSvgLayers();
     this.svgScene.classList.remove('dense-edges');
     this.svgScene.removeAttribute('data-lod');
-    const layout = layoutFlowLanes(evaluated, graph);
-    this.sceneBounds = { width: layout.width, height: layout.height };
 
-    if (this.activeWaveIndex >= evaluated.waves.length) {
-      this.activeWaveIndex = Math.max(0, evaluated.waves.length - 1);
-    }
-
-    // Draw vertical layer swimlanes (explicitly label async lanes as detached / unordered)
-    for (const lane of layout.lanes) {
-      this.lanesG.appendChild(svgEl('rect', { x: lane.x, y: lane.y, width: lane.width, height: lane.height, rx: 6, class: 'lane-bg' }));
-      this.lanesG.appendChild(svgEl('text', { x: lane.x + lane.width / 2, y: lane.y + 18, 'text-anchor': 'middle', class: 't-eyebrow' }, lane.title));
-      if (lane.title === 'ASYNC JOBS') {
-        this.lanesG.appendChild(svgEl('text', { x: lane.x + lane.width / 2, y: lane.y + 31, 'text-anchor': 'middle', class: 't-lane-sub' }, 'DETACHED · ANY ORDER'));
-      }
-    }
-
-    // Compute per-node & per-edge wave status (100% readable while paused!)
-    const activeNodes = new Set<string>();
-    const visitedNodes = new Set<string>();
-    const skippedNodes = new Set<string>();
-
-    for (const e of layout.edges) {
-      const isSkipped = evaluated.skippedSpanIds.has(e.spanId);
-      const isActive = !isSkipped && e.waveIndex === this.activeWaveIndex;
-      const isVisited = !isSkipped && e.waveIndex < this.activeWaveIndex;
-
-      if (isSkipped) {
-        skippedNodes.add(e.to);
-      } else if (isActive) {
-        activeNodes.add(e.from);
-        activeNodes.add(e.to);
-        visitedNodes.add(e.from);
-      } else if (isVisited) {
-        visitedNodes.add(e.from);
-        visitedNodes.add(e.to);
-      }
-
-      const g = svgEl('g', {
-        class: `edge-g${isSkipped ? ' flow-skipped' : (!isActive && !isVisited ? ' dimmed' : '')}`
-      });
-      const d = roundedOrthoPath(e.points, 8);
-      const stateCls = isActive ? ' flow-active' : isVisited ? ' flow-visited' : '';
-      const marker = isActive || isVisited ? 'url(#canopy-arrow-info)' : 'url(#canopy-arrow)';
-
-      g.appendChild(svgEl('path', {
-        id: `flow-path-${e.spanId}`,
-        d,
-        class: `edge-path${e.async ? ' async' : ''}${stateCls}`,
-        'marker-end': marker
-      }));
-
-      if (e.label) {
-        const lbl = truncateText(e.condition ? `${e.label} [${e.condition}]` : e.label, 24);
-        const lw = Math.min(136, lbl.length * 5.4 + 12);
-        const lg = svgEl('g', {
-          class: `edge-lbl-g${isSkipped ? ' flow-skipped' : (!isActive && !isVisited ? ' dimmed' : '')}`
-        });
-        lg.appendChild(svgEl('rect', { x: e.labelPos.x - lw / 2, y: e.labelPos.y - 8, width: lw, height: 15, rx: 4, class: 'edge-lbl-bg' }));
-        lg.appendChild(svgEl('text', { x: e.labelPos.x, y: e.labelPos.y + 3, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, lbl));
-        this.edgeLabelsG.appendChild(lg);
-      }
-      this.edgesG.appendChild(g);
-    }
-
-    for (const n of layout.nodes) {
-      const isActive = activeNodes.has(n.id);
-      const isVisited = visitedNodes.has(n.id) && !isActive;
-      const isSkipped = skippedNodes.has(n.id) && !isActive && !isVisited;
-      const extraClass = isActive ? 'flow-active' : isVisited ? 'flow-visited' : isSkipped ? 'flow-skipped' : 'dimmed';
-      const statusBadge = isSkipped ? 'skipped' : isActive ? 'active' : isVisited ? '✓ reached' : 'pending';
-      const style = resolveKindStyle(this.presetId, n.kind);
-      const g = this.drawCardSvg({
-        id: n.id,
-        x: n.x,
-        y: n.y,
-        width: n.width,
-        height: n.height,
-        kind: n.kind,
-        eyebrow: style.label,
-        title: n.label,
-        sub: n.sub,
-        badge: statusBadge,
-        extraClass
-      });
-      g.appendChild(svgEl('title', {}, `Click to inspect ${n.label}`));
-      g.addEventListener('click', () => {
-        if (this.didDrag) { this.didDrag = false; return; }
-        this.inspectUnitFromView(n.id, 'flow');
-      });
-      this.nodesG.appendChild(g);
-    }
-
-    // Explicit FORK badges so splits are unmistakable even while paused
-    for (const fk of layout.forks) {
-      if (fk.waveIndex > this.activeWaveIndex) continue;
-      const fg = svgEl('g', { transform: `translate(${fk.x - 28}, ${fk.y - 9})` });
-      fg.appendChild(svgEl('rect', { x: 0, y: 0, width: 56, height: 17, rx: 4, class: 'fork-badge' }));
-      fg.appendChild(svgEl('text', { x: 28, y: 11.5, 'text-anchor': 'middle', class: 'fork-text' }, fk.branchCount > 1 ? `FORK ×${fk.branchCount}` : '1 PATH'));
-      this.notesG.appendChild(fg);
-    }
-
-    if (shouldFit) this.fitToViewport();
-
-    // Compact HUD provenance (clean uniform separator spacing)
-    const kindLabel = evaluated.flow.kind === 'trace' ? 'Trace' : 'Scenario';
-    const evKinds = [...new Set(evaluated.flow.spans.map((s) => s.evidence))].join(' · ');
-    this.crumbEl.replaceChildren(
-      h('strong', {}, `${kindLabel}: ${evaluated.flow.title}`),
-      h('span', { class: 'hud-sep' }, '·'),
-      h('span', { class: 'hud-chunk' }, `${evaluated.scenarioLabel} (${evKinds})`)
-    );
-    const curWave = evaluated.waves[this.activeWaveIndex];
-    const hasAsyncWave = Boolean(curWave?.spans.some((s) => s.kind === 'enqueue' || s.kind === 'consume' || (s.links && s.links.length > 0)));
-    const waveChunk = h('span', { class: 'hud-chunk' });
-    waveChunk.append(h('span', {}, 'Wave'), h('strong', {}, `${this.activeWaveIndex + 1}/${evaluated.waves.length}`));
-    this.statsEl.replaceChildren(
-      waveChunk,
-      ...(curWave ? [
-        h('span', { class: 'hud-sep' }, '·'),
-        h('span', { class: 'hud-chunk' }, `${curWave.label}${hasAsyncWave ? ' (async)' : ''}`)
-      ] : [])
-    );
-
-    // Step wave buttons (preserve user's zoom/pan!)
-    this.stepDotsEl.replaceChildren();
-    evaluated.waves.forEach((w, idx) => {
-      const b = h('button', {
-        type: 'button',
-        class: `step-dot${idx < this.activeWaveIndex ? ' done' : ''}`,
-        title: w.label
-      }, String(idx + 1));
-      if (idx === this.activeWaveIndex) b.setAttribute('aria-current', 'step');
-      b.addEventListener('click', () => {
+    const res = renderBranchingFlowView({
+      graph,
+      evaluated,
+      presetId: this.presetId,
+      activeWaveIndex: this.activeWaveIndex,
+      activeScenarioId: this.activeScenarioId,
+      targets: {
+        lanesG: this.lanesG,
+        edgesG: this.edgesG,
+        edgeLabelsG: this.edgeLabelsG,
+        nodesG: this.nodesG,
+        notesG: this.notesG,
+        crumbEl: this.crumbEl,
+        statsEl: this.statsEl,
+        stepDotsEl: this.stepDotsEl,
+        scenarioWrapEl: this.scenarioWrapEl
+      },
+      wasDragged: () => {
+        if (!this.didDrag) return false;
+        this.didDrag = false;
+        return true;
+      },
+      onInspectUnit: (nodeId) => this.inspectUnitFromView(nodeId, 'flow'),
+      onSelectWave: (idx, label, total) => {
         this.flowPlaying = false;
-        this.playBtnEl.textContent = idx === evaluated.waves.length - 1 ? 'Replay' : 'Play';
+        this.playBtnEl.textContent = idx === total - 1 ? 'Replay' : 'Play';
         this.stopFlowLoop();
         this.activeWaveIndex = idx;
         this.renderBranchingFlow(false);
-        this.announce(`Wave ${idx + 1} of ${evaluated.waves.length}: ${w.label}`);
-      });
-      this.stepDotsEl.appendChild(b);
+        this.announce(`Wave ${idx + 1} of ${total}: ${label}`);
+      },
+      onSelectScenario: (scenarioId) => {
+        this.activeScenarioId = scenarioId;
+        this.renderBranchingFlow(false);
+      }
     });
+    this.activeWaveIndex = res.clampedWaveIndex;
+    this.sceneBounds = { width: res.width, height: res.height };
 
-    // Scenario selector chips (preserve user's zoom/pan!)
-    this.scenarioWrapEl.replaceChildren(h('span', { class: 'search-type' }, 'Scenario:'));
-    const allChip = h('button', { type: 'button', class: 'btn', 'aria-pressed': String(this.activeScenarioId === null) }, 'All possible');
-    allChip.addEventListener('click', () => { this.activeScenarioId = null; this.renderBranchingFlow(false); });
-    this.scenarioWrapEl.appendChild(allChip);
-    for (const sc of evaluated.flow.scenarios ?? []) {
-      const chip = h('button', { type: 'button', class: 'btn', 'aria-pressed': String(this.activeScenarioId === sc.id) }, sc.label);
-      chip.addEventListener('click', () => { this.activeScenarioId = sc.id; this.renderBranchingFlow(false); });
-      this.scenarioWrapEl.appendChild(chip);
-    }
-
+    if (shouldFit) this.fitToViewport();
     this.showNotice(null);
     this.renderOutline();
     this.renderExportText();
@@ -2356,17 +2174,6 @@ export class CanopyMapElement extends HTMLElement {
   private startFlowLoop(): void {
     if (this.flowRafId !== null) return;
     const REST_MS = 680;
-    // Constant-cruise easing: smooth 15% ramp-in, steady middle speed (no 2x midpoint spike!), smooth 15% ramp-out
-    const smoothCruise = (t: number): number => {
-      const ramp = 0.15;
-      const denom = 1 - ramp;
-      if (t < ramp) return (0.5 * t * t) / (ramp * denom);
-      if (t > 1 - ramp) {
-        const u = 1 - t;
-        return 1 - (0.5 * u * u) / (ramp * denom);
-      }
-      return (t - ramp * 0.5) / denom;
-    };
 
     const measureWaveTravelMs = (evaluated: EvaluatedFlow): number => {
       const curWave = evaluated.waves[this.activeWaveIndex];
@@ -2481,51 +2288,24 @@ export class CanopyMapElement extends HTMLElement {
     this.clearSvgLayers();
     this.svgScene.classList.remove('dense-edges');
     this.svgScene.removeAttribute('data-lod');
-    const seq = layoutFlowSequence(evaluated, graph);
-    this.sceneBounds = { width: seq.width, height: seq.height };
-
-    for (const a of seq.actors) {
-      this.lanesG.appendChild(svgEl('line', { x1: a.x, y1: a.topY + 54, x2: a.x, y2: a.bottomY, class: 'lifeline' }));
-      const card = this.drawCardSvg({
-        id: a.id, x: a.x - a.width / 2, y: a.topY, width: a.width, height: 54, kind: a.kind, eyebrow: a.kind, title: a.label
-      });
-      card.appendChild(svgEl('title', {}, `Click to inspect ${a.label}`));
-      card.addEventListener('click', () => {
-        if (this.didDrag) { this.didDrag = false; return; }
-        this.inspectUnitFromView(a.id, 'sequence');
-      });
-      this.nodesG.appendChild(card);
-    }
-
-    for (const m of seq.messages) {
-      const g = svgEl('g', { class: `edge-g${m.skipped ? ' flow-skipped' : ''}` });
-      const d = m.fromX === m.toX
-        ? `M ${m.fromX} ${m.y - 8} L ${m.fromX + 34} ${m.y - 8} L ${m.fromX + 34} ${m.y + 10} L ${m.fromX + 2} ${m.y + 10}`
-        : `M ${m.fromX} ${m.y} L ${m.toX} ${m.y}`;
-      g.appendChild(svgEl('path', {
-        d,
-        class: `edge-path${m.async ? ' async' : ''}${m.skipped ? '' : ' flow-visited'}`,
-        'marker-end': m.skipped ? 'url(#canopy-arrow)' : 'url(#canopy-arrow-info)'
-      }));
-
-      const tags = [m.condition ? `[${m.condition}]` : '', m.repeat ?? ''].filter(Boolean).join(' ');
-      const text = `${m.seq}. ${m.label}${tags ? ` ${tags}` : ''}`;
-      const lx = m.fromX === m.toX ? m.fromX + 95 : Math.round((m.fromX + m.toX) / 2);
-      const lw = Math.min(200, text.length * 5.7 + 14);
-      const lg = svgEl('g', { class: 'edge-lbl-g' });
-      lg.appendChild(svgEl('rect', { x: lx - lw / 2, y: m.y - 20, width: lw, height: 15, rx: 4, class: 'edge-lbl-bg' }));
-      lg.appendChild(svgEl('text', { x: lx, y: m.y - 9, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, truncateText(text, 34)));
-      g.appendChild(lg);
-      this.edgesG.appendChild(g);
-    }
-
+    const bounds = renderSequenceViewLayer({
+      graph,
+      evaluated,
+      presetId: this.presetId,
+      lanesG: this.lanesG,
+      edgesG: this.edgesG,
+      nodesG: this.nodesG,
+      crumbEl: this.crumbEl,
+      statsEl: this.statsEl,
+      wasDragged: () => {
+        if (!this.didDrag) return false;
+        this.didDrag = false;
+        return true;
+      },
+      onInspectUnit: (nodeId) => this.inspectUnitFromView(nodeId, 'sequence')
+    });
+    this.sceneBounds = bounds;
     this.fitToViewport();
-    this.crumbEl.replaceChildren(h('strong', {}, `Sequence: ${evaluated.flow.title}`));
-    const cAct = h('span', { class: 'hud-chunk' });
-    cAct.append(h('strong', {}, String(seq.actors.length)), h('span', {}, 'actors'));
-    const cSpans = h('span', { class: 'hud-chunk' });
-    cSpans.append(h('strong', {}, String(seq.messages.length)), h('span', {}, 'spans'));
-    this.statsEl.replaceChildren(cAct, h('span', { class: 'hud-sep' }, '·'), cSpans);
     this.showNotice(null);
     this.renderOutline();
     this.renderExportText();
@@ -2541,47 +2321,83 @@ export class CanopyMapElement extends HTMLElement {
     this.clearSvgLayers();
     this.svgScene.classList.remove('dense-edges');
     this.svgScene.removeAttribute('data-lod');
-    const st = layoutStateMachine(sm, graph);
-    this.sceneBounds = { width: st.width, height: st.height };
-
-    for (const tr of st.transitions) {
-      const g = svgEl('g', { class: 'edge-g' });
-      const d = tr.points.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
-      g.appendChild(svgEl('path', { d, class: 'edge-path flow-visited', 'marker-end': 'url(#canopy-arrow-info)' }));
-      const lbl = truncateText(`${tr.event} ${tr.guardText} ${tr.sideEffectText}`.trim(), 28);
-      const lw = Math.min(165, lbl.length * 5.7 + 12);
-      const lg = svgEl('g', { class: 'edge-lbl-g' });
-      lg.appendChild(svgEl('rect', { x: tr.labelPos.x - lw / 2, y: tr.labelPos.y - 8, width: lw, height: 15, rx: 4, class: 'edge-lbl-bg' }));
-      lg.appendChild(svgEl('text', { x: tr.labelPos.x, y: tr.labelPos.y + 3, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, lbl));
-      this.edgeLabelsG.appendChild(lg);
-      this.edgesG.appendChild(g);
-    }
-
-    for (const s of st.states) {
-      this.nodesG.appendChild(this.drawCardSvg({
-        id: s.id,
-        x: s.x,
-        y: s.y,
-        width: s.width,
-        height: s.height,
-        kind: s.isInitial ? 'controller' : 'model',
-        eyebrow: s.isInitial ? 'INITIAL STATE' : 'STATE',
-        title: s.label,
-        sub: `${st.ownerLabel}.${st.field}`
-      }));
-    }
-
+    const res = renderStateViewLayer({
+      graph,
+      stateMachine: sm,
+      presetId: this.presetId,
+      edgesG: this.edgesG,
+      edgeLabelsG: this.edgeLabelsG,
+      nodesG: this.nodesG,
+      crumbEl: this.crumbEl,
+      statsEl: this.statsEl
+    });
+    this.sceneBounds = { width: res.width, height: res.height };
     this.fitToViewport();
-    this.crumbEl.replaceChildren(h('strong', {}, `State: ${st.ownerLabel}.${st.field}`));
-    this.statsEl.replaceChildren(h('strong', {}, String(st.states.length)), h('span', {}, ' states · '), h('strong', {}, String(st.transitions.length)), h('span', {}, ' transitions'));
-    this.showNotice(st.transitionsKnown ? null : 'Enum values listed — transition edges are unknown from static analysis.');
+    this.showNotice(res.transitionsKnown ? null : 'Enum values listed — transition edges are unknown from static analysis.');
     this.renderOutline();
     this.renderExportText();
   }
 
   // ---------- Interactions, HUD, Outline & Export ----------
 
-  private handleNodeActivation(sn: SliceNode): void {
+  private emitPickChange(): void {
+    const graph = this.appliedGraph ?? this.baseGraph;
+    const nodeById = new Map((graph?.nodes ?? []).map((n) => [n.id, n]));
+    const sliceById = new Map((this.currentSlice?.nodes ?? []).map((n) => [n.id, n]));
+    const nodeIds = [...this.pickedNodeIds];
+    const items = nodeIds.map((id) => {
+      const gn = nodeById.get(id);
+      const sn = sliceById.get(id);
+      return {
+        nodeId: id,
+        identifier: gn?.identifier ?? sn?.identifier ?? sn?.label ?? id,
+        type: gn?.type ?? sn?.type ?? 'unit',
+        label: gn?.label ?? sn?.label ?? id
+      };
+    });
+    this.dispatchEvent(
+      new CustomEvent('canopy:pick-change', {
+        detail: { nodeIds, items },
+        bubbles: true,
+        composed: true
+      })
+    );
+  }
+
+  private emitHoverChangeIfNeeded(): void {
+    const nodeId = this.hoveredNodeId;
+    const edgeId = this.hoveredEdgeId;
+    const busId = this.hoveredBusId;
+    const sig = `${nodeId ?? ''}|${edgeId ?? ''}|${busId ?? ''}`;
+    if (sig === this.lastHoverSignature) return;
+    this.lastHoverSignature = sig;
+    const graph = this.appliedGraph ?? this.baseGraph;
+    const gn = nodeId ? graph?.nodes.find((n) => n.id === nodeId) : null;
+    const sn = nodeId ? this.currentSlice?.nodes.find((n) => n.id === nodeId) : null;
+    this.dispatchEvent(
+      new CustomEvent('canopy:hover-change', {
+        detail: {
+          nodeId,
+          edgeId,
+          busId,
+          identifier: gn?.identifier ?? sn?.identifier ?? sn?.label ?? null,
+          type: gn?.type ?? sn?.type ?? null
+        },
+        bubbles: true,
+        composed: true
+      })
+    );
+  }
+
+  private handleNodeActivation(sn: SliceNode, ev?: MouseEvent): void {
+    if (!sn.synthetic && (this.pickMode || ev?.shiftKey || ev?.metaKey)) {
+      if (this.pickedNodeIds.has(sn.id)) this.pickedNodeIds.delete(sn.id);
+      else this.pickedNodeIds.add(sn.id);
+      this.applyHighlightClasses();
+      this.emitPickChange();
+      this.announce(`${this.pickedNodeIds.has(sn.id) ? 'Picked' : 'Unpicked'} ${sn.label}`);
+      return;
+    }
     if (sn.boundary?.cursor) {
       const container = decodeContainerCursor(sn.boundary.cursor);
       if (container) {
@@ -2628,18 +2444,20 @@ export class CanopyMapElement extends HTMLElement {
     void this.focusNeighborhood(nodeId);
   }
 
-  private applyHighlightClasses(): void {
-    const edgeFocusId = this.hoveredEdgeId ?? this.pinnedEdgeId;
+  private applyHighlightClasses(emitHover = true): void {
+    const busMap = new Map(this.activeBuses.map((b) => [b.busId, b]));
+    // Live hover (edge, bus, or explicit node highlight) temporarily overrides pinned edge/bus without clearing the pin
+    const hasLiveNodeHover = Boolean(this.hoveredNodeId && !this.hoveredEdgeId && !this.hoveredBusId);
+    const edgeFocusId = this.hoveredEdgeId ?? (hasLiveNodeHover ? null : this.pinnedEdgeId);
     const focusedEdge = edgeFocusId && this.currentSlice
       ? this.currentSlice.edges.find((e) => e.id === edgeFocusId) ?? null
       : null;
 
-    const busMap = new Map(this.activeBuses.map((b) => [b.busId, b]));
     const focusedEdgeBus = focusedEdge
       ? this.activeBuses.find((b) => b.memberEdgeIds.includes(focusedEdge.id)) ?? null
       : null;
 
-    const busFocusId = focusedEdge ? null : (this.hoveredBusId ?? this.pinnedBusId);
+    const busFocusId = focusedEdge ? null : (this.hoveredBusId ?? (hasLiveNodeHover ? null : this.pinnedBusId));
     const focusedBus = busFocusId ? busMap.get(busFocusId) ?? null : null;
 
     const focus = (focusedEdge || focusedBus) ? null : (this.hoveredNodeId ?? this.selectedNodeId);
@@ -2698,10 +2516,25 @@ export class CanopyMapElement extends HTMLElement {
       }
     }
     const useDiffEmphasis = !hasAnyFocus && !hasOverlay && diffActiveNodeIds.size > 0;
+    const sliceNodeById = new Map((this.currentSlice?.nodes ?? []).map((n) => [n.id, n]));
+    const sliceEdgeById = new Map((this.currentSlice?.edges ?? []).map((e) => [e.id, e]));
+    const filteredOutNodes = new Set<string>();
 
     for (const g of this.nodesG.querySelectorAll<SVGGElement>('.node-g')) {
       const id = g.dataset.nodeId!;
+      const sn = sliceNodeById.get(id);
+      const isFilteredOut = Boolean(
+        this.typeFilter &&
+          sn &&
+          !sn.synthetic &&
+          !this.typeFilter.has(sn.type.toLowerCase()) &&
+          !this.typeFilter.has(sn.kind.toLowerCase())
+      );
+      if (isFilteredOut) filteredOutNodes.add(id);
+
       g.classList.toggle('selected', id === this.selectedNodeId);
+      g.classList.toggle('picked', this.pickedNodeIds.has(id));
+      g.classList.toggle('filtered-out', isFilteredOut);
       g.classList.toggle('dimmed', Boolean(hasAnyFocus && !connected.has(id)));
       g.classList.toggle('diff-bg', Boolean(useDiffEmphasis && !diffActiveNodeIds.has(id)));
 
@@ -2724,6 +2557,21 @@ export class CanopyMapElement extends HTMLElement {
       g.classList.toggle('ov-flow-cur', ovFlowCur);
       g.classList.toggle('ov-timeline', ovTimeline);
       g.classList.toggle('ov-dimmed', Boolean(hasOverlay && !hasAnyFocus && !inOverlay));
+    }
+
+    const busHasPassingMember = new Map<string, boolean>();
+    for (const bus of this.activeBuses) {
+      let passes = false;
+      for (const memberEid of bus.memberEdgeIds) {
+        const me = sliceEdgeById.get(memberEid);
+        if (!me) continue;
+        const mVia = typeof me.via === 'string' ? me.via.toLowerCase() : '';
+        if (this.viaFilter && (!mVia || !this.viaFilter.has(mVia))) continue;
+        if (filteredOutNodes.has(me.source) || filteredOutNodes.has(me.target)) continue;
+        passes = true;
+        break;
+      }
+      busHasPassingMember.set(bus.busId, passes);
     }
 
     const highlightedEdges: SVGGElement[] = [];
@@ -2762,7 +2610,20 @@ export class CanopyMapElement extends HTMLElement {
           resolvedTimeline.touchedNodeIds.has(g.dataset.target)
       );
       const inOverlay = ovFlowEdge || ovBlastEdge || ovTimelineEdge;
+      const se = eid ? sliceEdgeById.get(eid) : undefined;
+      const busObj = bid ? busMap.get(bid) : undefined;
+      const rawVia = se?.via ?? busObj?.via;
+      const edgeVia = typeof rawVia === 'string' ? rawVia.toLowerCase() : '';
+      const isEdgeFilteredOut =
+        bid && !eid
+          ? Boolean((this.viaFilter || this.typeFilter) && !busHasPassingMember.get(bid))
+          : Boolean(
+              (this.viaFilter && (!edgeVia || !this.viaFilter.has(edgeVia))) ||
+                (g.dataset.source && filteredOutNodes.has(g.dataset.source)) ||
+                (g.dataset.target && filteredOutNodes.has(g.dataset.target))
+            );
 
+      g.classList.toggle('filtered-out', isEdgeFilteredOut);
       g.classList.toggle('dimmed', Boolean(hasAnyFocus && !isConn));
       g.classList.toggle('highlighted', active);
       g.classList.toggle('diff-bg', Boolean(useDiffEmphasis && (!eid || !diffActiveEdgeIds.has(eid))));
@@ -2822,6 +2683,18 @@ export class CanopyMapElement extends HTMLElement {
           resolvedTimeline.touchedNodeIds.has(lg.dataset.target)
       );
       const ovEdgeHit = ovFlowLbl || ovBlastLbl || ovTimelineLbl;
+      const seLbl = eid ? sliceEdgeById.get(eid) : undefined;
+      const busLblObj = bid ? busMap.get(bid) : undefined;
+      const rawLblVia = seLbl?.via ?? busLblObj?.via;
+      const lblVia = typeof rawLblVia === 'string' ? rawLblVia.toLowerCase() : '';
+      const isLblFilteredOut = bid
+        ? Boolean((this.viaFilter || this.typeFilter) && !busHasPassingMember.get(bid))
+        : Boolean(
+            (this.viaFilter && (!lblVia || !this.viaFilter.has(lblVia))) ||
+              (lg.dataset.source && filteredOutNodes.has(lg.dataset.source)) ||
+              (lg.dataset.target && filteredOutNodes.has(lg.dataset.target))
+          );
+      lg.classList.toggle('filtered-out', isLblFilteredOut);
       lg.classList.toggle('dimmed', Boolean(hasAnyFocus && !isConn));
       lg.classList.toggle('highlighted', active);
       lg.classList.toggle('edge-direct', isDirect);
@@ -2832,6 +2705,7 @@ export class CanopyMapElement extends HTMLElement {
       if (active || ovEdgeHit) highlightedLabels.push(lg);
     }
     for (const lg of highlightedLabels) this.edgeLabelsG.appendChild(lg);
+    if (emitHover) this.emitHoverChangeIfNeeded();
   }
 
   private formatScopeLabel(slice: ArchSliceV1): string {
@@ -2992,173 +2866,48 @@ export class CanopyMapElement extends HTMLElement {
   }
 
   private renderOutline(): void {
-    const prevFocusId = (this.root.activeElement as HTMLElement | null)?.dataset?.treeId ?? null;
-    this.treeListEl.replaceChildren();
-    this.relListEl.replaceChildren();
-
-    // Synced Outline for v1.1 Flow / Sequence views
-    if (this.viewMode === 'flow' || this.viewMode === 'sequence') {
-      const evaluated = this.getEvaluatedFlow();
-      const graph = this.appliedGraph ?? this.baseGraph;
-      if (!evaluated || !graph) return;
-
-      this.outlineHeadingEl.textContent = 'Flow Waves (Arrow keys)';
-      this.relHeadingEl.textContent = 'Spans in Selected Wave';
-
-      const nodeLabel = new Map(graph.nodes.map((n) => [n.id, n.label ?? n.identifier]));
-      evaluated.waves.forEach((w, idx) => {
-        const id = `wave:${idx}`;
-        const li = h('li', { role: 'none' });
-        const btn = h('button', {
-          type: 'button',
-          class: 'tree-item',
-          role: 'treeitem',
-          'aria-selected': String(idx === this.activeWaveIndex),
-          'data-tree-id': id
-        });
-        btn.tabIndex = idx === this.activeWaveIndex ? 0 : -1;
-        btn.append(h('span', {}, `${idx + 1}. ${w.label}`), h('span', {}, w.isFork ? `×${w.spans.length}` : '1'));
-        btn.addEventListener('click', () => {
-          this.activeWaveIndex = idx;
-          if (this.viewMode === 'flow') this.renderBranchingFlow(false);
-          else this.renderOutline();
-          this.announce(`Selected wave ${idx + 1}: ${w.label}`);
-        });
-        li.appendChild(btn);
-        this.treeListEl.appendChild(li);
-      });
-
-      const cur = evaluated.waves[this.activeWaveIndex];
-      if (cur) {
-        for (const sp of cur.spans) {
-          const skipped = evaluated.skippedSpanIds.has(sp.id);
-          const row = h('div', { class: 'rel-btn' });
-          row.append(
-            h('span', {}, `${nodeLabel.get(sp.from) ?? sp.from} → ${nodeLabel.get(sp.to) ?? sp.to}`),
-            h('span', {}, skipped ? 'skipped' : sp.evidence)
-          );
-          this.relListEl.appendChild(row);
-        }
-      }
-      return;
-    }
-
-    // Synced Outline for v1.1 State view
-    if (this.viewMode === 'state') {
-      const graph = this.appliedGraph ?? this.baseGraph;
-      const sm = graph?.states?.[this.activeStateIndex];
-      if (!sm) return;
-
-      this.outlineHeadingEl.textContent = 'States (Arrow keys)';
-      this.relHeadingEl.textContent = 'Transitions';
-
-      sm.values.forEach((val, idx) => {
-        const li = h('li', { role: 'none' });
-        const btn = h('button', {
-          type: 'button',
-          class: 'tree-item',
-          role: 'treeitem',
-          'aria-selected': String(idx === 0),
-          'data-tree-id': `state:${val}`
-        });
-        btn.tabIndex = idx === 0 ? 0 : -1;
-        btn.append(h('span', {}, val), h('span', {}, sm.initial === val ? 'initial' : 'state'));
-        li.appendChild(btn);
-        this.treeListEl.appendChild(li);
-      });
-
-      for (const tr of sm.transitions) {
-        const fromStr = typeof tr.from === 'string' ? tr.from : Array.isArray(tr.from) ? tr.from.join('|') : 'any';
-        const row = h('div', { class: 'rel-btn' });
-        row.append(h('span', {}, `${fromStr} → ${tr.to}`), h('span', {}, tr.event));
-        this.relListEl.appendChild(row);
-      }
-      return;
-    }
-
-    // Default Architecture view Outline
-    if (!this.currentSlice) return;
-    this.outlineHeadingEl.textContent = 'Nodes (Arrow keys)';
-    this.relHeadingEl.textContent = 'Connections';
-
-    const nodes = this.currentSlice.nodes;
-    const selectedExists = Boolean(this.selectedNodeId && nodes.some((n) => n.id === this.selectedNodeId));
-    const soleTabId = selectedExists ? this.selectedNodeId : (nodes[0]?.id ?? null);
-
-    for (const n of nodes) {
-      const li = h('li', { role: 'none' });
-      const statusTag = n.status && n.status !== 'existing' ? ` [${n.status}]` : '';
-      const btn = h('button', {
-        type: 'button',
-        class: 'tree-item',
-        role: 'treeitem',
-        'aria-selected': String(n.id === this.selectedNodeId),
-        'data-tree-id': n.id
-      });
-      btn.tabIndex = n.id === soleTabId ? 0 : -1;
-      btn.append(
-        h('span', {}, `${n.label}${statusTag}`),
-        h('span', {}, String(n.unitCount ?? n.type))
-      );
-      btn.addEventListener('click', () => this.handleNodeActivation(n));
-      li.appendChild(btn);
-      this.treeListEl.appendChild(li);
-    }
-
-    if (prevFocusId && this.showOutline) {
-      const restored = this.treeListEl.querySelector<HTMLButtonElement>(`[data-tree-id="${CSS.escape(prevFocusId)}"]`);
-      (restored ?? this.treeListEl.querySelector<HTMLButtonElement>('.tree-item'))?.focus();
-    }
-
-    const sel = this.selectedNodeId;
-    if (!sel) {
-      this.relListEl.textContent = 'Select a node to inspect connected edges.';
-      return;
-    }
-
-    const nodeLabel = new Map(nodes.map((n) => [n.id, n.label]));
-    const rels = this.currentSlice.edges.filter((e) => e.source === sel || e.target === sel);
-    if (rels.length === 0) {
-      this.relListEl.textContent = 'No edges in current slice.';
-      return;
-    }
-    for (const e of rels) {
-      const isOut = e.source === sel;
-      const peerId = isOut ? e.target : e.source;
-      const peerLabel = nodeLabel.get(peerId) ?? peerId;
-      const btn = h('button', { type: 'button', class: 'rel-btn', 'data-rel-edge-id': e.id });
-      btn.append(
-        h('span', {}, `${isOut ? '→' : '←'} ${peerLabel}`),
-        h('span', {}, e.label ?? e.via ?? '')
-      );
-      const highlightRel = () => {
-        this.cancelHoverLeave();
-        this.hoveredBusId = null;
-        this.hoveredEdgeId = e.id;
-        this.applyHighlightClasses();
-      };
-      const clearRel = () => {
-        if (this.hoveredEdgeId === e.id) {
+    renderOutlinePanel({
+      root: this.root,
+      viewMode: this.viewMode,
+      showOutline: this.showOutline,
+      graph: this.appliedGraph ?? this.baseGraph,
+      evaluatedFlow: this.viewMode === 'flow' || this.viewMode === 'sequence' ? this.getEvaluatedFlow() : null,
+      activeWaveIndex: this.activeWaveIndex,
+      activeStateIndex: this.activeStateIndex,
+      currentSlice: this.currentSlice,
+      selectedNodeId: this.selectedNodeId,
+      outlineHeadingEl: this.outlineHeadingEl,
+      relHeadingEl: this.relHeadingEl,
+      treeListEl: this.treeListEl,
+      relListEl: this.relListEl,
+      onSelectWave: (idx, label) => {
+        this.activeWaveIndex = idx;
+        if (this.viewMode === 'flow') this.renderBranchingFlow(false);
+        else this.renderOutline();
+        this.announce(`Selected wave ${idx + 1}: ${label}`);
+      },
+      onActivateNode: (n) => this.handleNodeActivation(n),
+      onHoverEdge: (edgeId) => {
+        if (edgeId) {
+          this.cancelHoverLeave();
+          this.hoveredBusId = null;
+          this.hoveredEdgeId = edgeId;
+          this.applyHighlightClasses();
+        } else if (this.hoveredEdgeId) {
           this.hoveredEdgeId = null;
           this.applyHighlightClasses();
         }
-      };
-      btn.addEventListener('mouseenter', highlightRel);
-      btn.addEventListener('mouseleave', clearRel);
-      btn.addEventListener('focus', highlightRel);
-      btn.addEventListener('blur', clearRel);
-      btn.addEventListener('click', () => {
+      },
+      onJumpToPeer: (peerId, peerLabel) => {
         this.hoveredEdgeId = null;
         this.pinnedEdgeId = null;
         this.pinnedBusId = null;
         this.selectedNodeId = peerId;
         this.applyHighlightClasses();
         this.renderOutline();
-        this.treeListEl.querySelector<HTMLButtonElement>(`[data-tree-id="${CSS.escape(peerId)}"]`)?.focus();
         this.announce(`Jumped to ${peerLabel}`);
-      });
-      this.relListEl.appendChild(btn);
-    }
+      }
+    });
   }
 
   // ---------- v1.2 Interactive as-is -> to-be Proposal Editor ----------
@@ -3176,424 +2925,55 @@ export class CanopyMapElement extends HTMLElement {
     return [...groups].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   }
 
-  private renderEditorPanel(): void {
-    if (!this.showEditor || !this.diffDraft) return;
-    if (this.root.activeElement !== this.edTitleInputEl) {
-      this.edTitleInputEl.value = this.diffDraft.title;
-    }
-    const opCount = this.diffDraft.operations.length;
-    const conflicts = this.lastOpResults.filter((r) => r.status !== 'applied').length;
-    this.edBadgeEl.textContent = conflicts > 0 ? `${opCount} ops · ${conflicts} conflict` : `${opCount} ${opCount === 1 ? 'op' : 'ops'}`;
-    this.edBadgeEl.classList.toggle('conflict', conflicts > 0);
-    this.edUndoBtnEl.disabled = !draftCanUndo(this.diffDraft);
-    this.edRedoBtnEl.disabled = !draftCanRedo(this.diffDraft);
-    this.edResetBtnEl.disabled = opCount === 0;
-
-    this.renderEditorBody();
-    this.renderEditorLedger();
-  }
-
-  private renderEditorBody(): void {
-    if (!this.showEditor || !this.diffDraft) return;
-    this.edBodyEl.replaceChildren();
-
-    if (this.editorTab === 'add-node') {
-      this.renderAddNodeForm();
-      return;
-    }
-    if (this.editorTab === 'add-edge') {
-      this.renderAddEdgeForm();
-      return;
-    }
-    this.renderSelectedNodeEditor();
-  }
-
-  private renderAddNodeForm(): void {
-    const form = h('form', { class: 'ed-form', 'data-ed-form': 'add-node' });
-
-    const fIdent = h('div', { class: 'ed-field' });
-    fIdent.appendChild(h('label', { class: 'ed-label', for: 'ed-node-ident' }, 'Identifier'));
-    const identInput = h('input', {
-      id: 'ed-node-ident',
-      type: 'text',
-      class: 'ed-input',
-      placeholder: 'e.g. Telemetry::BatchFlusher',
-      required: 'true'
-    });
-    fIdent.appendChild(identInput);
-
-    const row = h('div', { class: 'ed-row' });
-
-    const fKind = h('div', { class: 'ed-field' });
-    fKind.appendChild(h('label', { class: 'ed-label', for: 'ed-node-kind' }, 'Kind'));
-    const kindSelect = h('select', { id: 'ed-node-kind', class: 'ed-select' });
-    const preset = getPreset(this.presetId);
-    for (const [id, style] of Object.entries(preset.kinds)) {
-      if (id === 'tail' || id === 'proposed' || id === 'environment') continue;
-      kindSelect.appendChild(h('option', { value: id }, style.label));
-    }
-    kindSelect.value = Object.hasOwn(preset.kinds, 'service') ? 'service' : preset.defaultKind;
-    fKind.appendChild(kindSelect);
-
-    const fGroup = h('div', { class: 'ed-field' });
-    const groupLabel = this.groupingMode === 'domainCluster' ? 'Domain' : this.groupingMode === 'package' ? 'Package' : 'Namespace';
-    fGroup.appendChild(h('label', { class: 'ed-label', for: 'ed-node-group' }, groupLabel));
-    const groupInput = h('input', {
-      id: 'ed-node-group',
-      type: 'text',
-      class: 'ed-input',
-      list: 'ed-group-datalist',
-      placeholder: 'Domain / group...'
-    });
-    groupInput.value = this.activeNavTarget.kind === 'container'
-      ? this.activeNavTarget.containerName
-      : (this.knownGroups()[0] ?? 'Core');
-    const dl = h('datalist', { id: 'ed-group-datalist' });
-    for (const g of this.knownGroups()) dl.appendChild(h('option', { value: g }));
-    fGroup.append(groupInput, dl);
-
-    row.append(fKind, fGroup);
-
-    const fRat = h('div', { class: 'ed-field' });
-    fRat.appendChild(h('label', { class: 'ed-label', for: 'ed-node-rat' }, 'Rationale (optional)'));
-    const ratInput = h('input', {
-      id: 'ed-node-rat',
-      type: 'text',
-      class: 'ed-input',
-      placeholder: 'Why introduce this unit?'
-    });
-    fRat.appendChild(ratInput);
-
-    const submitBtn = h('button', { type: 'submit', class: 'ed-btn-primary' }, '+ Add Proposed Node');
-
-    form.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      if (!this.diffDraft) return;
-      const identifier = identInput.value.trim();
-      if (!identifier) return;
-      const groupVal = groupInput.value.trim();
-      const memberships: Partial<Record<GroupingMode, string>> = groupVal ? { [this.groupingMode]: groupVal } : {};
-      const { draft, nodeId } = draftAddNode(this.diffDraft, {
-        identifier,
-        type: kindSelect.value,
-        memberships,
-        rationale: ratInput.value
-      });
-      this.selectedNodeId = nodeId;
-      identInput.value = '';
-      ratInput.value = '';
-      void this.commitDraft(draft, `Proposed node ${identifier}`);
-    });
-
-    form.append(fIdent, row, fRat, submitBtn);
-    this.edBodyEl.appendChild(form);
-  }
-
-  private renderAddEdgeForm(): void {
-    const visibleUnits = (this.currentSlice?.nodes ?? []).filter((n) => !n.synthetic && n.status !== 'removed');
-    if (visibleUnits.length < 2) {
-      this.edBodyEl.appendChild(
-        h('div', { class: 'ed-hint' }, 'Drill into a domain or neighborhood with at least 2 unit cards to propose a connection.')
-      );
-      return;
-    }
-
-    const form = h('form', { class: 'ed-form', 'data-ed-form': 'add-edge' });
-
-    const fSrc = h('div', { class: 'ed-field' });
-    fSrc.appendChild(h('label', { class: 'ed-label', for: 'ed-edge-src' }, 'From (source)'));
-    const srcSelect = h('select', { id: 'ed-edge-src', class: 'ed-select' });
-    for (const u of visibleUnits) {
-      srcSelect.appendChild(h('option', { value: u.id }, `${u.label} (${u.type})`));
-    }
-    if (this.selectedNodeId && visibleUnits.some((u) => u.id === this.selectedNodeId)) {
-      srcSelect.value = this.selectedNodeId;
-    }
-    fSrc.appendChild(srcSelect);
-
-    const fTgt = h('div', { class: 'ed-field' });
-    fTgt.appendChild(h('label', { class: 'ed-label', for: 'ed-edge-tgt' }, 'To (target)'));
-    const tgtSelect = h('select', { id: 'ed-edge-tgt', class: 'ed-select' });
-    for (const u of visibleUnits) {
-      tgtSelect.appendChild(h('option', { value: u.id }, `${u.label} (${u.type})`));
-    }
-    const defaultTgt = visibleUnits.find((u) => u.id !== srcSelect.value);
-    if (defaultTgt) tgtSelect.value = defaultTgt.id;
-    fTgt.appendChild(tgtSelect);
-
-    const row = h('div', { class: 'ed-row' });
-    const fVia = h('div', { class: 'ed-field' });
-    fVia.appendChild(h('label', { class: 'ed-label', for: 'ed-edge-via' }, 'Via'));
-    const viaSelect = h('select', { id: 'ed-edge-via', class: 'ed-select' });
-    for (const v of ['call', 'enqueue', 'consume', 'callback', 'association', 'import', 'external']) {
-      viaSelect.appendChild(h('option', { value: v }, v));
-    }
-    fVia.appendChild(viaSelect);
-
-    const asyncWrap = h('label', { class: 'ed-check' });
-    const asyncCheck = h('input', { type: 'checkbox', id: 'ed-edge-async' });
-    viaSelect.addEventListener('change', () => {
-      if (viaSelect.value === 'enqueue' || viaSelect.value === 'consume') asyncCheck.checked = true;
-    });
-    asyncWrap.append(asyncCheck, h('span', {}, 'Async hop'));
-    row.append(fVia, asyncWrap);
-
-    const fRat = h('div', { class: 'ed-field' });
-    fRat.appendChild(h('label', { class: 'ed-label', for: 'ed-edge-rat' }, 'Rationale (optional)'));
-    const ratInput = h('input', {
-      id: 'ed-edge-rat',
-      type: 'text',
-      class: 'ed-input',
-      placeholder: 'Why add this dependency?'
-    });
-    fRat.appendChild(ratInput);
-
-    const submitBtn = h('button', { type: 'submit', class: 'ed-btn-primary' }, '+ Add Proposed Edge');
-
-    form.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      if (!this.diffDraft || !this.appliedGraph) return;
-      if (srcSelect.value === tgtSelect.value) {
-        this.showNotice('Choose two different nodes for a proposed edge.', true);
-        return;
-      }
-      try {
-        const { draft } = draftAddEdge(this.diffDraft, this.appliedGraph, {
-          source: srcSelect.value,
-          target: tgtSelect.value,
-          via: viaSelect.value,
-          async: asyncCheck.checked,
-          rationale: ratInput.value
-        });
-        ratInput.value = '';
-        void this.commitDraft(draft, `Proposed ${viaSelect.value} edge`);
-      } catch (err) {
-        this.showNotice(err instanceof Error ? err.message : 'Failed to add edge', true);
-      }
-    });
-
-    form.append(fSrc, fTgt, row, fRat, submitBtn);
-    this.edBodyEl.appendChild(form);
-  }
-
-  private renderSelectedNodeEditor(): void {
-    const selId = this.selectedNodeId;
-    const sn = selId ? this.currentSlice?.nodes.find((n) => n.id === selId) : null;
-    if (!sn) {
-      this.edBodyEl.appendChild(
-        h('div', { class: 'ed-hint' }, 'Click any unit card to rename, reassign ownership, add a note, remove it, or edit its edges — or switch to + Node / + Edge above.')
-      );
-      return;
-    }
-
-    if (sn.synthetic) {
-      const box = h('div', { class: 'ed-hint' }, `${sn.label} is a grouped container (${sn.unitCount ?? 0} units). Click it on the canvas to drill in, or use + Node to propose a new unit inside it.`);
-      this.edBodyEl.appendChild(box);
-      return;
-    }
-
-    const fullNode = this.appliedGraph?.nodes.find((n) => n.id === sn.id);
-    const cardHeader = h('div', { class: 'ed-selected-card' });
-    cardHeader.append(h('span', {}, sn.label), h('span', {}, sn.type));
-    this.edBodyEl.appendChild(cardHeader);
-
-    // Rename / Label update
-    const renameForm = h('form', { class: 'ed-row', 'data-ed-form': 'rename-node' });
-    const labelInput = h('input', {
-      type: 'text',
-      class: 'ed-input',
-      value: sn.label,
-      'aria-label': 'Display label'
-    });
-    const renameBtn = h('button', { type: 'submit', class: 'ed-btn-sm' }, 'Rename');
-    renameForm.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      if (!this.diffDraft || !labelInput.value.trim() || labelInput.value.trim() === sn.label) return;
-      const { draft } = draftUpdateNode(this.diffDraft, {
-        nodeId: sn.id,
-        patch: { label: labelInput.value.trim() },
-        rationale: `Rename ${sn.label} to ${labelInput.value.trim()}`
-      });
-      void this.commitDraft(draft, `Renamed ${sn.label}`);
-    });
-    renameForm.append(labelInput, renameBtn);
-    this.edBodyEl.appendChild(renameForm);
-
-    // Explicit ownership reassignment (move_node)
-    const moveForm = h('form', { class: 'ed-row', 'data-ed-form': 'move-node' });
-    const moveSelect = h('select', { class: 'ed-select', 'aria-label': `Reassign ${this.groupingMode}` });
-    const curGroup = fullNode?.memberships?.[this.groupingMode] ?? '';
-    for (const g of this.knownGroups()) {
-      const opt = h('option', { value: g }, g);
-      if (g === curGroup) opt.selected = true;
-      moveSelect.appendChild(opt);
-    }
-    const moveBtn = h('button', { type: 'submit', class: 'ed-btn-sm' }, 'Move');
-    moveForm.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      if (!this.diffDraft || !moveSelect.value || moveSelect.value === curGroup) return;
-      const { draft } = draftMoveNode(this.diffDraft, {
-        nodeId: sn.id,
-        groupingMode: this.groupingMode,
-        newParentGroup: moveSelect.value,
-        expect: { parentGroup: curGroup || null },
-        rationale: `Reassign ${sn.label} ownership to ${moveSelect.value}`
-      });
-      void this.commitDraft(draft, `Moved ${sn.label} to ${moveSelect.value}`);
-    });
-    moveForm.append(moveSelect, moveBtn);
-    this.edBodyEl.appendChild(moveForm);
-
-    // Attach rationale note (add_note)
-    const noteForm = h('form', { class: 'ed-row', 'data-ed-form': 'add-note' });
-    const noteInput = h('input', {
-      type: 'text',
-      class: 'ed-input',
-      placeholder: 'Attach rationale note...',
-      'aria-label': 'Rationale note'
-    });
-    const noteBtn = h('button', { type: 'submit', class: 'ed-btn-sm' }, '+ Note');
-    noteForm.addEventListener('submit', (ev) => {
-      ev.preventDefault();
-      if (!this.diffDraft || !noteInput.value.trim()) return;
-      const { draft } = draftAddNote(this.diffDraft, {
-        targetId: sn.id,
-        text: noteInput.value.trim()
-      });
-      noteInput.value = '';
-      void this.commitDraft(draft, `Added note on ${sn.label}`);
-    });
-    noteForm.append(noteInput, noteBtn);
-    this.edBodyEl.appendChild(noteForm);
-
-    // Connected edges in current slice (quick Make Async / Remove Edge)
-    const sliceNodes = new Map((this.currentSlice?.nodes ?? []).map((n) => [n.id, n.label]));
-    const attachedEdges = (this.currentSlice?.edges ?? []).filter(
-      (e) => !e.synthetic && e.status !== 'removed' && (e.source === sn.id || e.target === sn.id)
-    );
-    if (attachedEdges.length > 0) {
-      this.edBodyEl.appendChild(h('hr', { class: 'ed-divider' }));
-      this.edBodyEl.appendChild(h('span', { class: 'ed-label' }, `Connected Edges (${attachedEdges.length})`));
-      const edgeList = h('div', { class: 'ed-edge-list' });
-      for (const e of attachedEdges.slice(0, 6)) {
-        const isOut = e.source === sn.id;
-        const peer = sliceNodes.get(isOut ? e.target : e.source) ?? (isOut ? e.target : e.source);
-        const row = h('div', { class: 'ed-edge-item' });
-        row.appendChild(h('span', { class: 'ed-edge-lbl' }, `${isOut ? '→' : '←'} ${peer} (${e.via ?? 'call'})`));
-        if (!e.async) {
-          const asyncBtn = h('button', { type: 'button', class: 'ed-btn-sm', 'data-ed-edge-async': e.id, title: 'Convert to async hop' }, 'Async');
-          asyncBtn.addEventListener('click', () => {
-            if (!this.diffDraft) return;
-            const { draft } = draftRewireEdge(this.diffDraft, {
-              edgeId: e.id,
-              expect: { source: e.source, target: e.target },
-              newVia: 'enqueue',
-              newAsync: true,
-              rationale: `Make ${sn.label} → ${peer} asynchronous`
-            });
-            void this.commitDraft(draft, `Made edge to ${peer} async`);
-          });
-          row.appendChild(asyncBtn);
-        }
-        const delBtn = h('button', { type: 'button', class: 'ed-btn-sm', 'data-ed-edge-remove': e.id, title: 'Propose removing this edge' }, '×');
-        delBtn.addEventListener('click', () => {
-          if (!this.diffDraft) return;
-          const { draft } = draftRemoveEdge(this.diffDraft, {
-            edgeId: e.id,
-            expect: { source: e.source, target: e.target },
-            rationale: `Remove ${e.via ?? 'call'} edge to ${peer}`
-          });
-          void this.commitDraft(draft, `Proposed removing edge to ${peer}`);
-        });
-        row.appendChild(delBtn);
-        edgeList.appendChild(row);
-      }
-      this.edBodyEl.appendChild(edgeList);
-    }
-
-    // Remove Node action
-    if (sn.status !== 'removed') {
-      this.edBodyEl.appendChild(h('hr', { class: 'ed-divider' }));
-      const rmBtn = h('button', { type: 'button', class: 'ed-btn-danger', 'data-ed-action': 'remove-node' }, `Propose Removing ${sn.label}`);
-      rmBtn.addEventListener('click', () => {
-        if (!this.diffDraft) return;
-        const { draft } = draftRemoveNode(this.diffDraft, {
-          nodeId: sn.id,
-          cascade: 'edges',
-          rationale: `Retire ${sn.label}`
-        });
-        void this.commitDraft(draft, `Proposed removing ${sn.label}`);
-      });
-      this.edBodyEl.appendChild(rmBtn);
-    }
-  }
-
-  private renderEditorLedger(): void {
-    this.edOpListEl.replaceChildren();
-    if (!this.diffDraft || this.diffDraft.operations.length === 0) {
-      this.edOpListEl.appendChild(h('li', { class: 'ed-hint' }, 'No operations yet. Add a node, propose an edge, or click a card to start drafting a to-be architecture diff.'));
-      return;
-    }
-
-    const labelMap = new Map<string, string>();
-    for (const n of this.appliedGraph?.nodes ?? []) labelMap.set(n.id, n.label ?? n.identifier);
-    for (const n of this.baseGraph?.nodes ?? []) {
-      if (!labelMap.has(n.id)) labelMap.set(n.id, n.label ?? n.identifier);
-    }
-    const edgeLabelMap = new Map<string, string>();
-    for (const e of [...(this.baseGraph?.edges ?? []), ...(this.appliedGraph?.edges ?? [])]) {
-      if (!edgeLabelMap.has(e.id)) {
-        const s = labelMap.get(e.source) ?? e.source.slice(0, 10);
-        const t = labelMap.get(e.target) ?? e.target.slice(0, 10);
-        edgeLabelMap.set(e.id, `${s} → ${t} (${e.via})`);
-      }
-    }
-    const resultMap = new Map(this.lastOpResults.map((r) => [r.opId, r]));
-
-    for (const op of this.diffDraft.operations) {
-      const desc = describeDiffOperation(
-        op,
-        (id) => labelMap.get(id) ?? id.slice(0, 12),
-        (eid) => edgeLabelMap.get(eid)
-      );
-      const res = resultMap.get(op.opId);
-      const hasConflict = Boolean(res && res.status !== 'applied');
-      const li = h('li', { class: `ed-op${hasConflict ? ' has-conflict' : ''}`, 'data-op-id': op.opId });
-      const opTarget = this.resolveOperationTarget(op);
-      const main = h('button', {
-        type: 'button',
-        class: 'ed-op-main ed-op-btn',
-        title: 'Click to focus this change on the canvas'
-      });
-      const top = h('div', { class: 'ed-op-top' });
-      top.append(
-        h('span', { class: `ed-op-badge kind-${desc.kind}` }, desc.badge),
-        h('span', { class: 'ed-op-text' }, desc.summary)
-      );
-      main.appendChild(top);
-      if ('rationale' in op && op.rationale) {
-        main.appendChild(h('span', { class: 'ed-op-rat' }, op.rationale));
-      }
-      if (hasConflict && res?.message) {
-        main.appendChild(h('span', { class: 'ed-op-err' }, `${res.status}: ${res.message}`));
-      }
-      main.addEventListener('mouseenter', () => {
-        this.cancelHoverLeave();
-        if (opTarget.edgeId) {
-          this.hoveredEdgeId = opTarget.edgeId;
-          this.hoveredNodeId = null;
-        } else if (opTarget.nodeIds[0]) {
-          this.hoveredNodeId = opTarget.nodeIds[0];
+  private buildEditorContext(): EditorPanelContext | null {
+    if (!this.diffDraft) return null;
+    return {
+      root: this.root,
+      diffDraft: this.diffDraft,
+      getDraft: () => this.diffDraft,
+      getAppliedGraph: () => this.appliedGraph,
+      lastOpResults: this.lastOpResults,
+      editorTab: this.editorTab,
+      presetId: this.presetId,
+      groupingMode: this.groupingMode,
+      activeContainerName: this.activeNavTarget.kind === 'container' ? this.activeNavTarget.containerName : null,
+      knownGroups: this.knownGroups(),
+      baseGraph: this.baseGraph,
+      appliedGraph: this.appliedGraph,
+      currentSlice: this.currentSlice,
+      selectedNodeId: this.selectedNodeId,
+      edTitleInputEl: this.edTitleInputEl,
+      edBadgeEl: this.edBadgeEl,
+      edUndoBtnEl: this.edUndoBtnEl,
+      edRedoBtnEl: this.edRedoBtnEl,
+      edResetBtnEl: this.edResetBtnEl,
+      edBodyEl: this.edBodyEl,
+      edOpListEl: this.edOpListEl,
+      onSelectNode: (nodeId) => {
+        this.selectedNodeId = nodeId;
+      },
+      onCommitDraft: (draft, announcement) => {
+        void this.commitDraft(draft, announcement);
+      },
+      onNotice: (text, isError) => this.showNotice(text, isError),
+      resolveOperationTarget: (op) => this.resolveOperationTarget(op),
+      onHoverOp: (opTarget) => {
+        if (opTarget) {
+          this.cancelHoverLeave();
+          if (opTarget.edgeId) {
+            this.hoveredEdgeId = opTarget.edgeId;
+            this.hoveredNodeId = null;
+          } else if (opTarget.nodeIds[0]) {
+            this.hoveredNodeId = opTarget.nodeIds[0];
+            this.hoveredEdgeId = null;
+          }
+        } else {
           this.hoveredEdgeId = null;
+          this.hoveredNodeId = null;
         }
         this.applyHighlightClasses();
-      });
-      main.addEventListener('mouseleave', () => {
-        this.hoveredEdgeId = null;
-        this.hoveredNodeId = null;
-        this.applyHighlightClasses();
-      });
-      main.addEventListener('click', () => {
+      },
+      onFocusOp: (opTarget) => {
         if (opTarget.edgeId) {
           this.pinnedEdgeId = opTarget.edgeId;
           this.pinnedBusId = null;
@@ -3605,66 +2985,41 @@ export class CanopyMapElement extends HTMLElement {
         }
         if (opTarget.nodeIds.length > 0) this.focusNodesInViewport(opTarget.nodeIds);
         this.applyHighlightClasses();
-      });
-      const del = h('button', {
-        type: 'button',
-        class: 'ed-op-del',
-        'aria-label': `Remove operation ${desc.summary}`,
-        title: 'Remove this operation'
-      }, '×');
-      del.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        if (!this.diffDraft) return;
-        void this.commitDraft(draftDeleteOp(this.diffDraft, op.opId), `Removed ${desc.badge}`);
-      });
-      li.append(main, del);
-      this.edOpListEl.appendChild(li);
-    }
+      }
+    };
+  }
+
+  private renderEditorPanel(): void {
+    if (!this.showEditor) return;
+    const ctx = this.buildEditorContext();
+    if (ctx) renderEditorPanelView(ctx);
+  }
+
+  private renderEditorBody(): void {
+    if (!this.showEditor) return;
+    const ctx = this.buildEditorContext();
+    if (ctx) renderEditorBodyView(ctx);
+  }
+
+  private renderEditorLedger(): void {
+    if (!this.showEditor) return;
+    const ctx = this.buildEditorContext();
+    if (ctx) renderEditorLedgerView(ctx);
   }
 
   private renderExportText(): void {
     if (!this.showExport) return;
-    const graph = this.appliedGraph ?? this.baseGraph;
-
-    if (this.exportFormat === 'diff') {
-      this.exportPreEl.textContent = this.activeDiff
-        ? JSON.stringify(this.activeDiff, null, 2)
-        : '// No active proposal diff loaded.';
-      return;
-    }
-
-    if (this.viewMode === 'flow' || this.viewMode === 'sequence') {
-      const flow = graph?.flows?.[this.activeFlowIndex];
-      if (flow && graph) {
-        const res = toMermaidSequence(flow, graph);
-        this.exportPreEl.textContent = res.ok
-          ? (this.exportFormat === 'markdown' ? `### ${flow.title}\n\n\`\`\`mermaid\n${res.mermaid}\n\`\`\`` : res.mermaid)
-          : `REFUSED: ${res.refusalReason}`;
-        return;
-      }
-    }
-
-    if (this.viewMode === 'state') {
-      const sm = graph?.states?.[this.activeStateIndex];
-      if (sm) {
-        const res = toMermaidState(sm);
-        this.exportPreEl.textContent = res.ok
-          ? (this.exportFormat === 'markdown' ? `### State: ${sm.field}\n\n\`\`\`mermaid\n${res.mermaid}\n\`\`\`` : res.mermaid)
-          : `REFUSED: ${res.refusalReason}`;
-        return;
-      }
-    }
-
-    if (!this.currentSlice) return;
-    if (this.exportFormat === 'markdown') {
-      this.exportPreEl.textContent = toMarkdown(this.currentSlice, {
-        diff: this.activeDiff ?? undefined,
-        verify: this.activeVerify ?? undefined
-      });
-    } else {
-      const res = toMermaid(this.currentSlice);
-      this.exportPreEl.textContent = res.ok ? res.mermaid : `REFUSED: ${res.refusalReason}`;
-    }
+    const text = formatExportText({
+      exportFormat: this.exportFormat,
+      viewMode: this.viewMode,
+      graph: this.appliedGraph ?? this.baseGraph,
+      currentSlice: this.currentSlice,
+      activeDiff: this.activeDiff,
+      activeVerify: this.activeVerify,
+      activeFlowIndex: this.activeFlowIndex,
+      activeStateIndex: this.activeStateIndex
+    });
+    if (text !== null) this.exportPreEl.textContent = text;
   }
 
   // ---------- Camera ----------
@@ -3816,208 +3171,43 @@ export class CanopyMapElement extends HTMLElement {
   }
 
   private renderOverlayBar(): void {
-    const hasExplicitOverlay = Boolean(this.blastOverlay || this.flowOverlay || this.timelineCommits);
     const showingNonGraphLayer =
       (this.currentSlice?.viewKind === 'overview' && this.showOverviewMatrix) ||
       (Boolean(this.currentSlice?.hubPlate) && !this.hubPlateAsGraph);
-    const hasDiffSlice =
-      !hasExplicitOverlay &&
-      !showingNonGraphLayer &&
-      this.viewMode === 'architecture' &&
-      this.diffMode === 'diff' &&
-      Boolean(this.baseGraph && this.activeDiff && this.appliedGraph && this.activeDiff.operations.length > 0) &&
-      Boolean(
-        this.currentSlice &&
-          (this.currentSlice.nodes.some((n) => n.status && n.status !== 'existing') ||
-            this.currentSlice.edges.some((e) => e.status && e.status !== 'existing'))
-      );
-
-    const show =
-      this.viewMode === 'architecture' &&
-      Boolean(this.currentSlice) &&
-      (hasExplicitOverlay || hasDiffSlice);
-    this.overlayBarEl.classList.toggle('hidden', !show);
-    if (!show || !this.currentSlice) {
-      this.overlayBarEl.replaceChildren();
-      return;
-    }
-
-    const left = h('div', { class: 'ov-group' });
-    const right = h('div', { class: 'ov-group' });
-
-    if (this.blastOverlay) {
-      const r = resolveBlastOverlay(this.currentSlice, this.blastOverlay);
-      left.append(
-        h('span', { class: 'ov-pill kind-blast' }, r.label),
-        h('span', { class: 'ov-text' }, `${r.directCount} direct · ${r.transitiveCount} transitive${r.riskIds.size > 0 ? ` · ${r.riskIds.size} risk` : ''}`),
-        h('span', { class: 'ov-swatch sw-focus' }, 'Focus'),
-        h('span', { class: 'ov-swatch sw-d1' }, '1 hop'),
-        h('span', { class: 'ov-swatch sw-d2' }, '2 hops'),
-        h('span', { class: 'ov-swatch sw-d3' }, '3 hops')
-      );
-    } else if (this.flowOverlay) {
-      const r = resolveFlowOverlay(this.currentSlice, this.flowOverlay);
-      const isPlaying = Boolean(this.flowOverlayTimer);
-      const playBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-play' }, isPlaying ? 'Stop' : 'Play');
-      playBtn.addEventListener('click', () => this.toggleFlowOverlayPlay(r));
-      const prevBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-prev', 'aria-label': 'Previous flow step' }, '‹');
-      const nextBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-next', 'aria-label': 'Next flow step' }, '›');
-      prevBtn.addEventListener('click', () => {
+    renderOverlayBarView({
+      overlayBarEl: this.overlayBarEl,
+      viewMode: this.viewMode,
+      diffMode: this.diffMode,
+      currentSlice: this.currentSlice,
+      showingNonGraphLayer,
+      baseGraph: this.baseGraph,
+      activeDiff: this.activeDiff,
+      appliedGraph: this.appliedGraph,
+      blastOverlay: this.blastOverlay,
+      flowOverlay: this.flowOverlay,
+      flowOverlayPlaying: Boolean(this.flowOverlayTimer),
+      flowOverlayStepIdx: this.flowOverlayStepIdx,
+      timelineCommits: this.timelineCommits,
+      timelineFrom: this.timelineFrom,
+      timelineTo: this.timelineTo,
+      blinkAsIs: this.blinkAsIs,
+      primaryDiffContainer: this.currentSlice?.viewKind === 'overview' ? this.findPrimaryDiffContainer() : null,
+      onToggleFlowPlay: (r) => this.toggleFlowOverlayPlay(r),
+      onStepFlow: (nextIdx) => {
         this.stopFlowOverlayPlay();
-        if (r.drawnSteps.length === 0) return;
-        this.flowOverlayStepIdx = this.flowOverlayStepIdx <= 0 ? r.drawnSteps.length - 1 : this.flowOverlayStepIdx - 1;
+        this.flowOverlayStepIdx = nextIdx;
         this.applyHighlightClasses();
         this.renderOverlayBar();
-      });
-      nextBtn.addEventListener('click', () => {
-        this.stopFlowOverlayPlay();
-        if (r.drawnSteps.length === 0) return;
-        this.flowOverlayStepIdx = this.flowOverlayStepIdx >= r.drawnSteps.length - 1 ? 0 : this.flowOverlayStepIdx + 1;
+      },
+      onScrubTimeline: (from, to) => {
+        this.timelineFrom = from;
+        this.timelineTo = to;
         this.applyHighlightClasses();
-        this.renderOverlayBar();
-      });
-      const activeStep = this.flowOverlayStepIdx >= 0 ? r.drawnSteps[this.flowOverlayStepIdx] : null;
-      const statusTxt = activeStep
-        ? `Step ${activeStep.position}/${r.total}: ${activeStep.identifier}`
-        : `${r.drawnSteps.length}/${r.total} steps drawn${r.unmatchedSteps.length > 0 ? ` (${r.unmatchedSteps.length} outside slice)` : ''}`;
-      left.append(
-        h('span', { class: 'ov-pill kind-flow' }, `Flow: ${r.route ?? r.entryPoint}`),
-        playBtn,
-        prevBtn,
-        nextBtn,
-        h('span', { class: 'ov-text', 'data-ov-status': 'flow' }, statusTxt)
-      );
-    } else if (this.timelineCommits) {
-      const commits = this.timelineCommits;
-      const maxIdx = Math.max(0, commits.length - 1);
-      const r = resolveTimelineWindow(this.currentSlice, commits, this.timelineFrom, this.timelineTo);
-
-      const fromInput = h('input', {
-        type: 'range',
-        class: 'ov-range',
-        min: '0',
-        max: String(maxIdx),
-        value: String(r.fromIndex),
-        'aria-label': 'Timeline window start commit',
-        'data-ov-input': 'timeline-from'
-      });
-      const toInput = h('input', {
-        type: 'range',
-        class: 'ov-range',
-        min: '0',
-        max: String(maxIdx),
-        value: String(r.toIndex),
-        'aria-label': 'Timeline window end commit',
-        'data-ov-input': 'timeline-to'
-      });
-      const statusSpan = h('span', { class: 'ov-text', 'data-ov-status': 'timeline' }, `${r.spanLabel} · ${r.drawnCount} ${r.drawnCount === 1 ? 'unit' : 'units'} drawn`);
-
-      const onScrub = () => {
-        const a = Number(fromInput.value);
-        const b = Number(toInput.value);
-        this.timelineFrom = Math.min(a, b);
-        this.timelineTo = Math.max(a, b);
-        const updated = resolveTimelineWindow(this.currentSlice!, commits, this.timelineFrom, this.timelineTo);
-        statusSpan.textContent = `${updated.spanLabel} · ${updated.drawnCount} ${updated.drawnCount === 1 ? 'unit' : 'units'} drawn`;
-        this.applyHighlightClasses();
-      };
-      fromInput.addEventListener('input', onScrub);
-      toInput.addEventListener('input', onScrub);
-
-      left.append(
-        h('span', { class: 'ov-pill kind-timeline' }, 'Timeline'),
-        fromInput,
-        toInput,
-        statusSpan
-      );
-    } else if (hasDiffSlice && this.baseGraph && this.activeDiff && this.appliedGraph) {
-      const sc: DiffScorecard = computeDiffScorecard(this.baseGraph, this.activeDiff, this.appliedGraph);
-      const fmtDelta = (n: number) => (n > 0 ? `+${n}` : String(n));
-      left.append(
-        h('span', { class: 'ov-pill kind-diff', title: this.activeDiff.title || 'Active architecture proposal' }, 'Diff impact'),
-        h(
-          'span',
-          {
-            class: `ov-metric ${sc.syncDelta < 0 ? 'm-good' : sc.syncDelta > 0 ? 'm-warn' : ''}`,
-            title: 'Net change in synchronous edges across the architecture graph'
-          },
-          `Sync ${fmtDelta(sc.syncDelta)}`
-        ),
-        h(
-          'span',
-          {
-            class: `ov-metric ${sc.asyncDelta > 0 ? 'm-good' : ''}`,
-            title: 'Net change in asynchronous queue/job edges across the architecture graph'
-          },
-          `Async ${fmtDelta(sc.asyncDelta)}`
-        )
-      );
-      if (sc.crossBoundaryDelta !== 0) {
-        left.append(
-          h(
-            'span',
-            {
-              class: `ov-metric ${sc.crossBoundaryDelta < 0 ? 'm-good' : 'm-warn'}`,
-              title: 'Net change in edges crossing container boundaries'
-            },
-            `Cross-domain ${fmtDelta(sc.crossBoundaryDelta)}`
-          )
-        );
-      }
-      if (sc.focusLabel && sc.reverseBlastBefore !== sc.reverseBlastAfter) {
-        const improved = sc.reverseBlastAfter < sc.reverseBlastBefore;
-        left.append(
-          h(
-            'span',
-            {
-              class: `ov-metric ${improved ? 'm-good' : 'm-warn'}`,
-              title: `Behavioral units within 2 synchronous incoming hops of ${sc.focusLabel}: ${sc.reverseBlastBefore} before → ${sc.reverseBlastAfter} after`
-            },
-            `2-hop sync blast ${sc.reverseBlastBefore}→${sc.reverseBlastAfter}`
-          )
-        );
-      }
-
-      if (this.currentSlice.viewKind === 'overview') {
-        const diffTargetContainer = this.findPrimaryDiffContainer();
-        if (diffTargetContainer) {
-          const jumpBtn = h(
-            'button',
-            {
-              type: 'button',
-              class: 'ov-btn ov-jump-btn',
-              'data-action': 'jump-diff',
-              title: `Drill into ${diffTargetContainer} to inspect proposed and removed edges`
-            },
-            `Inspect diff: ${diffTargetContainer} →`
-          );
-          jumpBtn.addEventListener('click', () => void this.drillIntoContainer(diffTargetContainer));
-          right.appendChild(jumpBtn);
-        }
-      } else {
-        const blinkBtn = h(
-          'button',
-          {
-            type: 'button',
-            class: `ov-btn blink-btn${this.blinkAsIs ? ' active' : ''}`,
-            'data-action': 'blink-asis',
-            'aria-pressed': String(this.blinkAsIs),
-            title: 'Toggle in-place As-Is preview with zero layout shift'
-          },
-          this.blinkAsIs ? 'Viewing: As-Is' : 'Blink As-Is'
-        );
-        blinkBtn.addEventListener('click', () => this.setBlinkAsIs(!this.blinkAsIs));
-        right.appendChild(blinkBtn);
-      }
-      this.overlayBarEl.replaceChildren(left, right);
-      return;
-    }
-
-    const clearBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'clear' }, 'Clear');
-    clearBtn.addEventListener('click', () => this.clearOverlays());
-    right.appendChild(clearBtn);
-
-    this.overlayBarEl.replaceChildren(left, right);
+      },
+      onDrillContainer: (name) => void this.drillIntoContainer(name),
+      onToggleBlinkAsIs: () => this.setBlinkAsIs(!this.blinkAsIs),
+      onClearOverlays: () => this.clearOverlays()
+    });
   }
 
   private syncViewportLayers(): void {
@@ -4047,260 +3237,36 @@ export class CanopyMapElement extends HTMLElement {
   private renderHubPlateLayer(): void {
     const plate = this.currentSlice?.hubPlate;
     if (!plate) return;
-    const q = this.hubPlateFilter.trim().toLowerCase();
-
-    const head = h('div', { class: 'hp-head' });
-    const titleWrap = h('div', { class: 'hp-title-wrap' });
-    titleWrap.append(
-      h('h3', { class: 'hp-title' }, `${plate.hubLabel} — ${plate.totalSubclasses} Inheriting Units`),
-      h('span', { class: 'hp-sub' }, 'Gravity-tiered by behavioral coupling · click any unit to inspect')
-    );
-
-    const filterInput = h('input', {
-      type: 'search',
-      class: 'hp-filter',
-      placeholder: `Filter ${plate.totalSubclasses} subclasses…`,
-      value: this.hubPlateFilter,
-      'aria-label': `Filter subclasses of ${plate.hubLabel}`
+    renderHubPlate({
+      containerEl: this.hubPlateLayerEl,
+      plate,
+      filter: this.hubPlateFilter,
+      onFilterChange: (nextFilter) => {
+        this.hubPlateFilter = nextFilter;
+        this.renderHubPlateLayer();
+      },
+      onSelectUnit: (nodeId) => void this.focusNeighborhood(nodeId)
     });
-    filterInput.addEventListener('input', () => {
-      this.hubPlateFilter = filterInput.value;
-      this.renderHubPlateLayer();
-      const restored = this.hubPlateLayerEl.querySelector<HTMLInputElement>('.hp-filter');
-      if (restored) {
-        restored.focus();
-        restored.setSelectionRange(restored.value.length, restored.value.length);
-      }
-    });
-    head.append(titleWrap, filterInput);
-
-    const tiersWrap = h('div', { class: 'hp-tiers' });
-    let totalShown = 0;
-    for (const tier of plate.tiers) {
-      const filtered = q
-        ? tier.items.filter((it) => it.label.toLowerCase().includes(q) || it.identifier.toLowerCase().includes(q))
-        : tier.items;
-      if (filtered.length === 0) continue;
-      totalShown += filtered.length;
-
-      const sec = h('section', { class: 'hp-tier' });
-      sec.appendChild(h('div', { class: 'hp-tier-label' }, `${tier.label} (${filtered.length})`));
-      const grid = h('div', { class: 'hp-grid' });
-      for (const item of filtered) {
-        const cell = h('button', {
-          type: 'button',
-          class: 'hp-cell',
-          'data-hp-id': item.id,
-          title: `${item.identifier} (${item.degIn} in / ${item.degOut} out)`
-        });
-        cell.append(
-          h('span', { class: 'hp-cell-name' }, item.label),
-          h('span', { class: 'hp-cell-deg' }, `${item.degIn}↓ ${item.degOut}↑`)
-        );
-        cell.addEventListener('click', () => void this.focusNeighborhood(item.id));
-        grid.appendChild(cell);
-      }
-      sec.appendChild(grid);
-      tiersWrap.appendChild(sec);
-    }
-
-    if (totalShown === 0) {
-      tiersWrap.appendChild(h('div', { class: 'hp-empty' }, `No subclasses matching "${this.hubPlateFilter}".`));
-    }
-    this.hubPlateLayerEl.replaceChildren(head, tiersWrap);
   }
 
   private renderAtlasMatrixLayer(): void {
     const data = this.overviewMatrix;
     if (!data) return;
-
-    const totalEdges = data.totalInternalEdges + data.totalCrossEdges;
-    const crossPct = totalEdges > 0 ? Math.round((100 * data.totalCrossEdges) / totalEdges) : 0;
-
-    const summary = h('div', { class: 'atlas-summary' });
-    const leftStats = h('div', { class: 'ov-group' });
-    leftStats.append(
-      h('strong', { class: 'atlas-title' }, `${data.totalContainers} ${data.groupingMode} boundaries`),
-      h('span', { class: 'ov-metric m-good' }, `${data.totalInternalEdges.toLocaleString()} internal`),
-      h('span', { class: `ov-metric ${crossPct >= 50 ? 'm-warn' : ''}` }, `${data.totalCrossEdges.toLocaleString()} cross-boundary (${crossPct}%)`)
-    );
-    summary.append(leftStats);
-
-    const grid = h('div', { class: 'atlas-grid' });
-
-    // Left panel: Pure-SVG Top-20 Container Coupling Matrix (DSM)
-    const dsmPanel = h('div', { class: 'dsm-panel' });
-    dsmPanel.appendChild(h('div', { class: 'hp-tier-label' }, `Top-${data.topMatrixNames.length} Container Coupling Matrix (row → col)`));
-
-    const n = Math.max(1, data.topMatrixNames.length);
-    const margin = 92;
-    const board = 240;
-    const cell = board / n;
-    const sizeW = margin + board + 40;
-    const sizeH = margin + board + 10;
-
-    const dsmSvg = svgEl('svg', { class: 'dsm-svg', viewBox: `0 0 ${sizeW} ${sizeH}`, role: 'img', 'aria-label': 'Container coupling matrix' });
-    const readout = h('div', { class: 'dsm-readout' }, 'Hover a cell to inspect · click to drill in');
-
-    const hlRow = svgEl('rect', { x: margin, y: margin, width: board, height: cell, class: 'dsm-hl hidden' });
-    const hlCol = svgEl('rect', { x: margin, y: margin, width: cell, height: board, class: 'dsm-hl hidden' });
-
-    for (let i = 0; i < data.topMatrixNames.length; i++) {
-      const name = data.topMatrixNames[i]!;
-      const pos = margin + i * cell;
-      dsmSvg.appendChild(svgEl('line', { x1: margin, y1: pos, x2: margin + board, y2: pos, class: 'dsm-grid-line' }));
-      dsmSvg.appendChild(svgEl('line', { x1: pos, y1: margin, x2: pos, y2: margin + board, class: 'dsm-grid-line' }));
-
-      const shortLbl = truncateText(name, 13);
-      const rowTxt = svgEl('text', { x: margin - 5, y: pos + cell * 0.72, 'text-anchor': 'end', class: 'dsm-lbl' }, shortLbl);
-      const colTxt = svgEl(
-        'text',
-        { x: 0, y: 0, transform: `translate(${(pos + cell * 0.72).toFixed(1)}, ${margin - 5}) rotate(-52)`, 'text-anchor': 'start', class: 'dsm-lbl' },
-        shortLbl
-      );
-      const onLblEnter = () => {
-        hlRow.setAttribute('y', String(pos));
-        hlCol.setAttribute('x', String(pos));
-        hlRow.classList.remove('hidden');
-        hlCol.classList.remove('hidden');
-        const cStat = data.containers.find((c) => c.name === name);
-        readout.textContent = cStat
-          ? `${name}: ${cStat.unitCount} units · ${cStat.cohesionPct}% cohesion · ${cStat.leakIn}← / ${cStat.leakOut}→`
-          : name;
-      };
-      const onLblClick = () => void this.drillIntoContainer(name);
-      rowTxt.addEventListener('mouseenter', onLblEnter);
-      colTxt.addEventListener('mouseenter', onLblEnter);
-      rowTxt.addEventListener('click', onLblClick);
-      colTxt.addEventListener('click', onLblClick);
-      dsmSvg.append(rowTxt, colTxt);
-      dsmSvg.appendChild(svgEl('circle', { cx: pos + cell / 2, cy: pos + cell / 2, r: 2.2, class: 'dsm-diag' }));
-    }
-
-    dsmSvg.appendChild(svgEl('rect', { x: margin, y: margin, width: board, height: board, class: 'dsm-frame' }));
-    dsmSvg.append(hlRow, hlCol);
-
-    const maxW = Math.max(1, ...data.matrixCells.map((c) => c.weight));
-    for (const mc of data.matrixCells) {
-      const x = margin + mc.col * cell + 1.4;
-      const y = margin + mc.row * cell + 1.4;
-      const w = Math.max(2, cell - 2.8);
-      const tier = mc.weight >= maxW * 0.5 ? 'heavy' : mc.weight >= maxW * 0.2 ? 'mid' : 'light';
-      const cellEl = svgEl('rect', {
-        x: x.toFixed(1),
-        y: y.toFixed(1),
-        width: w.toFixed(1),
-        height: w.toFixed(1),
-        rx: 1.5,
-        class: `dsm-cell tier-${tier}${mc.asyncCount > mc.weight / 2 ? ' async' : ''}`
-      });
-      const srcName = data.topMatrixNames[mc.row]!;
-      const tgtName = data.topMatrixNames[mc.col]!;
-      cellEl.addEventListener('mouseenter', () => {
-        hlRow.setAttribute('y', String(margin + mc.row * cell));
-        hlCol.setAttribute('x', String(margin + mc.col * cell));
-        hlRow.classList.remove('hidden');
-        hlCol.classList.remove('hidden');
-        readout.textContent = `${srcName} → ${tgtName}: ${mc.weight} ${mc.weight === 1 ? 'edge' : 'edges'} · click to drill`;
-      });
-      cellEl.addEventListener('click', () => void this.drillIntoContainer(tgtName));
-      dsmSvg.appendChild(cellEl);
-    }
-
-    dsmSvg.addEventListener('mouseleave', () => {
-      hlRow.classList.add('hidden');
-      hlCol.classList.add('hidden');
-    });
-
-    dsmPanel.append(dsmSvg, readout);
-
-    // Right panel: Searchable & Sortable All-Containers Boundary Health Directory (zero inaccessible slices!)
-    const dirPanel = h('div', { class: 'dir-panel' });
-    const dirTop = h('div', { class: 'dir-controls' });
-    const dirFilterInput = h('input', {
-      type: 'search',
-      class: 'hp-filter',
-      placeholder: `Filter all ${data.totalContainers} containers…`,
-      value: this.matrixFilter,
-      'aria-label': 'Filter containers'
-    });
-    dirFilterInput.addEventListener('input', () => {
-      this.matrixFilter = dirFilterInput.value;
-      this.renderAtlasMatrixLayer();
-      const restored = this.atlasLayerEl.querySelector<HTMLInputElement>('.dir-panel .hp-filter');
-      if (restored) {
-        restored.focus();
-        restored.setSelectionRange(restored.value.length, restored.value.length);
-      }
-    });
-
-    const sortSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Sort containers' });
-    const sortOptions: Array<['leaks' | 'cohesion' | 'units' | 'fk', string]> = [
-      ['leaks', 'Leaks'],
-      ['cohesion', 'Cohesion'],
-      ['units', 'Units'],
-      ...(data.hasDatabaseTables ? ([['fk', 'FKs']] as Array<['fk', string]>) : [])
-    ];
-    for (const [sid, sLbl] of sortOptions) {
-      const b = h('button', { type: 'button', 'aria-pressed': String(this.matrixSort === sid) }, sLbl);
-      b.addEventListener('click', () => {
-        this.matrixSort = sid;
+    renderAtlasMatrix({
+      containerEl: this.atlasLayerEl,
+      data,
+      filter: this.matrixFilter,
+      sort: this.matrixSort,
+      onFilterChange: (nextFilter) => {
+        this.matrixFilter = nextFilter;
         this.renderAtlasMatrixLayer();
-      });
-      sortSeg.appendChild(b);
-    }
-    dirTop.append(dirFilterInput, sortSeg);
-
-    const q = this.matrixFilter.trim().toLowerCase();
-    const rows = data.containers
-      .filter((c) => !q || c.name.toLowerCase().includes(q))
-      .sort((a, b) => {
-        if (this.matrixSort === 'cohesion') return a.cohesionPct - b.cohesionPct || (b.leakIn + b.leakOut) - (a.leakIn + a.leakOut);
-        if (this.matrixSort === 'units') return b.unitCount - a.unitCount;
-        if (this.matrixSort === 'fk') return b.externalFkCount - a.externalFkCount || b.leakIn - a.leakIn;
-        return (b.leakIn + b.leakOut) - (a.leakIn + a.leakOut) || b.unitCount - a.unitCount;
-      });
-
-    const list = h('div', { class: 'dir-list', role: 'list', 'aria-label': 'Container boundary health list' });
-    const listHead = h('div', { class: 'dir-head', 'aria-hidden': 'true' });
-    listHead.append(
-      h('span', {}, 'Container'),
-      h('span', { class: 'dir-head-r', title: 'Total units inside this container' }, 'Units'),
-      h('span', { class: 'dir-head-r', title: 'Percentage of edges staying internal to this container' }, 'Cohesion'),
-      h(
-        'span',
-        { class: 'dir-head-r', title: 'Incoming ← / outgoing → cross-boundary leaks and incoming external foreign keys' },
-        data.hasDatabaseTables ? 'Leaks · FKs' : 'Leaks'
-      )
-    );
-    list.appendChild(listHead);
-    for (const c of rows.slice(0, 150)) {
-      const rowBtn = h('button', {
-        type: 'button',
-        class: 'dir-row',
-        role: 'listitem',
-        'data-container-name': c.name
-      });
-      const cohCls = c.cohesionPct < 25 ? 'coh-low' : c.cohesionPct < 55 ? 'coh-mid' : 'coh-ok';
-      const rightMeta = data.hasDatabaseTables && c.externalFkCount > 0
-        ? `${c.leakIn}← ${c.leakOut}→ · ${c.externalFkCount} FK`
-        : `${c.leakIn}← ${c.leakOut}→`;
-      rowBtn.append(
-        h('span', { class: 'dir-name' }, c.name),
-        h('span', { class: 'dir-units' }, `${c.unitCount}u`),
-        h('span', { class: `dir-coh ${cohCls}` }, `${c.cohesionPct}%`),
-        h('span', { class: 'dir-leaks' }, rightMeta)
-      );
-      rowBtn.addEventListener('click', () => void this.drillIntoContainer(c.name));
-      list.appendChild(rowBtn);
-    }
-    if (rows.length > 150) {
-      list.appendChild(h('div', { class: 'hp-empty' }, `Showing 150 of ${rows.length} — filter above to jump to any container.`));
-    }
-
-    dirPanel.append(dirTop, list);
-    grid.append(dsmPanel, dirPanel);
-    this.atlasLayerEl.replaceChildren(summary, grid);
+      },
+      onSortChange: (nextSort) => {
+        this.matrixSort = nextSort;
+        this.renderAtlasMatrixLayer();
+      },
+      onDrillContainer: (name) => void this.drillIntoContainer(name)
+    });
   }
 
   private slicePositionKey(slice: ArchSliceV1): string {
@@ -4461,32 +3427,6 @@ export class CanopyMapElement extends HTMLElement {
     } else {
       this.fitToViewport({ allowShrink: true });
     }
-  }
-
-  private buildLegendPopover(): HTMLElement {
-    const pop = h('div', { class: 'legend-popover hidden', role: 'dialog', 'aria-label': 'Symbol legend and shortcuts' });
-    const head = h('div', { class: 'legend-title' });
-    const closeBtn = h('button', { type: 'button', class: 'ov-btn', 'aria-label': 'Close legend' }, '×');
-    closeBtn.addEventListener('click', () => this.toggleLegend(false));
-    head.append(h('span', {}, 'Legend & Shortcuts'), closeBtn);
-    pop.appendChild(head);
-
-    const rows: Array<[string, string, string?]> = [
-      ['⛁ table', 'Owned database table (strict 1:1 owner)'],
-      ['N rts · N vws', 'Folded single-owner routes & ERB/view templates'],
-      ['3↓ 2↑', 'Incoming (↓) and outgoing (↑) behavioral edges'],
-      ['+ dashed', 'Proposed unit or edge in active diff', 'k-add'],
-      ['− dashed', 'Removed edge or unit in active diff', 'k-del'],
-      ['Click card', 'Select or drill into container / neighborhood'],
-      ['/', 'Search any unit across the full graph'],
-      ['? / 0 / Esc', 'Toggle legend · Fit view · Clear selection']
-    ];
-    for (const [key, val, cls] of rows) {
-      const r = h('div', { class: 'legend-row' });
-      r.append(h('span', { class: `legend-key${cls ? ` ${cls}` : ''}` }, key), h('span', { class: 'legend-val' }, val));
-      pop.appendChild(r);
-    }
-    return pop;
   }
 
   private toggleLegend(force?: boolean): void {

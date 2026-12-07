@@ -368,6 +368,12 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       sr.querySelector('[data-action="toggle-editor"]').click();
       const editorVisible = !sr.querySelector('.editor-panel').classList.contains('hidden');
 
+      // Rename proposal title first, then submit Add Node (regression check: title must NOT revert!)
+      const titleInput = sr.querySelector('.editor-panel input[aria-label="Proposal title"]');
+      const customTitle = 'Telemetry Async Fanout v2';
+      titleInput.value = customTitle;
+      titleInput.dispatchEvent(new Event('change', { bubbles: true }));
+
       // Switch to + Node tab and propose Telemetry::BatchFlusher
       sr.querySelector('[data-ed-tab="add-node"]').click();
       sr.querySelector('#ed-node-ident').value = 'Telemetry::BatchFlusher';
@@ -375,6 +381,8 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       sr.querySelector('#ed-node-rat').value = 'Async batch flush publisher';
       sr.querySelector('[data-ed-form="add-node"]').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
       await new Promise((r) => setTimeout(r, 250));
+
+      const titlePreserved = map.getDiff()?.title === customTitle;
 
       const stayedInTelemetry = map.activeSlice?.viewKind === 'container';
       const hasFlusherCard = (map.activeSlice?.nodes ?? []).some((n) => n.label === 'BatchFlusher' && n.status === 'proposed');
@@ -410,6 +418,7 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
         editorVisible,
         stayedInTelemetry,
         hasFlusherCard,
+        titlePreserved,
         opsBefore,
         opsAfterAdd,
         opsAfterUndo,
@@ -487,6 +496,47 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       const dsmHasHeaders = Boolean(sr.querySelector('.dir-head'));
       await map.setOverviewMatrixMode(false);
 
+      // v0.2 woods-map parity: 4-theme tokens (violet + hc), pick mode, hover sync, live type/via filters, externals toggle
+      await map.drillIntoContainer('Telemetry');
+      map.setAttribute('data-theme', 'violet');
+      const violetBg = getComputedStyle(map).getPropertyValue('--c-bg').trim().toLowerCase();
+      map.setAttribute('data-theme', 'hc');
+      const hcBg = getComputedStyle(map).getPropertyValue('--c-bg').trim().toLowerCase();
+      map.removeAttribute('data-theme');
+
+      const pickEvents = [];
+      const hoverEvents = [];
+      map.addEventListener('canopy:pick-change', (ev) => pickEvents.push(ev.detail));
+      map.addEventListener('canopy:hover-change', (ev) => hoverEvents.push(ev.detail));
+
+      map.setPickMode(true);
+      const firstUnit = sr.querySelector('.node-g[data-node-id]:not(.kind-external)');
+      const firstUnitId = firstUnit?.dataset?.nodeId ?? null;
+      firstUnit?.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      const pickedAfterClick = map.getPickedNodes();
+      const pickedClassApplied = Boolean(firstUnit?.classList.contains('picked'));
+      map.setPickedNodes([]);
+      map.setPickMode(false);
+
+      map.highlightNode(firstUnitId);
+      const hoverSynced = hoverEvents.some((e) => e.nodeId === firstUnitId);
+      map.highlightNode(null);
+
+      map.setTypeFilter(['model']);
+      const filteredOutNodesCount = sr.querySelectorAll('.node-g.filtered-out').length;
+      map.setViaFilter(['enqueue']);
+      const filteredOutEdgesCount = sr.querySelectorAll('.edge-g.filtered-out').length;
+      map.clearFilters();
+      const filteredOutAfterClear = sr.querySelectorAll('.filtered-out').length;
+
+      // Test non-diff external proxy reveal/hide transition cleanly in Sensors
+      await map.drillIntoContainer('Sensors');
+      const extHiddenBefore = sr.querySelectorAll('.card-rect.kind-external').length;
+      await map.setShowExternals(true);
+      const extShownCount = sr.querySelectorAll('.card-rect.kind-external').length;
+      await map.setShowExternals(false);
+      const extHiddenAfter = sr.querySelectorAll('.card-rect.kind-external').length;
+
       return {
         diffFocusCards,
         blastFocusCount,
@@ -499,7 +549,19 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
         legendOpened,
         dsmVisible,
         dsmRowCount,
-        dsmHasHeaders
+        dsmHasHeaders,
+        violetBg,
+        hcBg,
+        pickedAfterClickLen: pickedAfterClick.length,
+        pickEventCount: pickEvents.length,
+        pickedClassApplied,
+        hoverSynced,
+        filteredOutNodesCount,
+        filteredOutEdgesCount,
+        filteredOutAfterClear,
+        extHiddenBefore,
+        extShownCount,
+        extHiddenAfter
       };
     });
 
@@ -594,6 +656,7 @@ try {
     strictTT.editorCheck.editorVisible &&
     strictTT.editorCheck.stayedInTelemetry &&
     strictTT.editorCheck.hasFlusherCard &&
+    strictTT.editorCheck.titlePreserved &&
     strictTT.editorCheck.opsAfterAdd === strictTT.editorCheck.opsBefore + 1 &&
     strictTT.editorCheck.opsAfterUndo === strictTT.editorCheck.opsBefore &&
     strictTT.editorCheck.opsAfterRedo === strictTT.editorCheck.opsBefore + 1 &&
@@ -612,6 +675,18 @@ try {
     strictTT.overlayCheck.dsmVisible &&
     strictTT.overlayCheck.dsmRowCount >= 10 &&
     strictTT.overlayCheck.dsmHasHeaders &&
+    strictTT.overlayCheck.violetBg === '#1b1a20' &&
+    strictTT.overlayCheck.hcBg === '#0e0d12' &&
+    strictTT.overlayCheck.pickedAfterClickLen === 1 &&
+    strictTT.overlayCheck.pickEventCount === 1 &&
+    strictTT.overlayCheck.pickedClassApplied &&
+    strictTT.overlayCheck.hoverSynced &&
+    strictTT.overlayCheck.filteredOutNodesCount > 0 &&
+    strictTT.overlayCheck.filteredOutEdgesCount > 0 &&
+    strictTT.overlayCheck.filteredOutAfterClear === 0 &&
+    strictTT.overlayCheck.extHiddenBefore === 0 &&
+    strictTT.overlayCheck.extShownCount > 0 &&
+    strictTT.overlayCheck.extHiddenAfter === 0 &&
     blockedRes.result.overview.engine === 'grid-fallback' &&
     onlyWorkerViolations;
 
