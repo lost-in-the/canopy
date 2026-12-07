@@ -15,13 +15,14 @@ Canopy turns live code-extracted graphs (from [`lost-in-the/woods`](https://gith
 - **Diff & verify against real extracted code:** Propose `arch.diff.v1` refactors directly on graphs extracted from live Rails/TS codebases, inspect live **Diff Scorecard** deltas (`Sync`, `Async`, 2-hop sync blast) with zero-shift **`Blink As-Is`**, and deterministically verify whether a later snapshot implemented the change set (`verifyDiff`).
 - **Built for large codebases:** Off-main-thread `GraphIndex` Web Worker slices monoliths (benchmarked up to 10,000 synthetic units + 1,006-unit Thicket Rails 8 app + real multi-thousand-node TypeScript repos) into bounded Domains, Packages, Namespaces, Containers, and Hub-Contained Neighborhoods in ~170–290 ms.
 - **Monochrome base canvas, chromatic analytical lenses:** Resting cards use a calm monochrome surface with semantic geometric icons (zero redundant type subtitles), reserving color strictly for active analytical lenses (**Diff**, **Blast Radius**, **Flow**, **Timeline**). Low-signal `code_reference` labels stay hidden at rest and surface immediately on hover or pin.
-- **Strict 1:1 plumbing fold (`Plumbing` toggle):** Preset-driven (`rails-woods` default on; `c4` TS/JS default off) folding docks strictly single-owner `database_table`, `route`, `view_template`, and pure inheritance base hubs directly onto their owning card (`⛁ help_desks`, `4 rts · 4 vws`) while **never** hiding shared tables, cross-owner plumbing, or diff-touched units.
-- **Container-level Coupling Matrix (`Matrix & Boundaries`) & Gravity-Tiered Hub Plates:** Switch any Overview into a Top-20 Container Dependency Structure Matrix (DSM) paired with a searchable, sortable Boundary Health directory (`Leaks`, `Cohesion %`, `Units`, real cross-container `FKs`). Pure inheritance hubs (`ApplicationRecord` with 200 subclasses) open as a gravity-tiered, filterable **Hub Plate** (`Domain Root Hubs`, `Active Units`, `Standard Units`) with a one-click `Star graph` toggle.
-- **Deterministic, zero-overlap geometry:**
+- **Strict 1:1 plumbing fold & default-hidden `Externals` toggle:** Preset-driven (`rails-woods` default on; `c4` TS/JS default off) plumbing folding docks strictly single-owner `database_table`, `route`, `view_template`, and pure inheritance base hubs directly onto their owning card (`⛁ help_desks`, `4 rts · 4 vws`) while **never** hiding shared tables, cross-owner plumbing, or diff-touched units. Inside container views, non-diff external domain proxies stay hidden behind an **`Externals (N hidden)`** toggle with quiet `↗N ext` card indicators so internal flows stay clutter-free while diff-touched externals remain visible.
+- **Container-level Coupling Matrix (`Matrix & Boundaries`) & Gravity-Tiered Hub Plates:** Switch any Overview into a Top-20 Container Dependency Structure Matrix (DSM) paired with a searchable, sortable Boundary Health directory with sticky column headers (`Container`, `Units`, `Cohesion`, `Leaks · FKs`). Pure inheritance hubs (`ApplicationRecord` with 200 subclasses) open as a gravity-tiered, filterable **Hub Plate** (`Domain Root Hubs`, `Active Units`, `Standard Units`) with a one-click `Star graph` toggle.
+- **Deterministic, zero-overlap geometry & edge legibility:**
+  - **Rounded orthogonal routing & visual edge hierarchy:** Every bend uses clamped `8px` quadratic fillets (`roundedOrthoPath`) with `18px` parallel track spacing; internal behavioral edges stay crisp while external proxy and plumbing wires recede at rest, and tapping/hovering any card or wire illuminates only its connected paths (`0.16` background dimming).
   - **Wire-aware edge-label placement** (`placeEdgeLabelsDeterministically`) uses exact Liang-Barsky segment-vs-box checks so labels never overlap cards, other labels, or unrelated vertical wires.
   - **Semantic confluent hub buses** (`buildConfluentHubBuses`) collapse repeated fan-in/fan-out edges (`code_reference ×12`, `belongs_to ×10`) into one clean collector spine, one arrowhead, and individually inspectable member stubs — while keeping atypical and diff (`proposed` / `removed`) edges separate.
-  - **Balanced 2-wing star layouts** split high-degree unidirectional hubs cleanly around the centered hub card, keeping fit-to-viewport text readable.
-  - **Circuit-style crossing halos**, purple active arrowheads, zoom-adaptive label LOD (`data-lod`), readable zoom floor (`>= 0.75×` on dense views), 75 ms hover grace, click-to-pin wires/buses, card drag with generation-keyed layout persistence, and Outline keyboard focus sync.
+  - **Balanced 2-wing star layouts** split dominant-side hubs (`>= 8` leaves on one side, `<= 3` on the other) cleanly by edge type around the centered hub card, keeping fit-to-viewport text readable.
+  - **Circuit-style crossing halos**, purple active arrowheads, zoom-adaptive label LOD (`data-lod`), `ResizeObserver` auto-refit, 75 ms hover grace, click-to-pin wires/buses, card drag with generation-keyed layout persistence, and Outline keyboard focus sync.
 - **`woods-map` graph overlays native:** First-class **Blast Radius** (focus, 1–3 hop distance rings, risk badges), **Flow Overlay** (step-by-step playback over the architecture graph), and **Commit Timeline Scrubber** (dual-range commit window tinting) with zero-glue adapters (`fromWoodsMapBlastOverlay`, `fromWoodsMapFlowOverlay`, `fromWoodsMapTimelineOverlay`).
 - **Strict CSP & Trusted Types native:** Zero `innerHTML`, zero inline `style=""` attributes, zero `blob:` workers or images. Verified in headless Chromium under `require-trusted-types-for 'script'` and `WoodsMap::ContentSecurityPolicy`, with automatic `grid-fallback` resilience if `worker-src 'none'`.
 - **Multi-view & proposal-ready:** Architecture (with **Diff Focus** changed + 1-hop isolation, dynamically computed **Diff Scorecard** with live sync/async/2-hop blast deltas, and zero-shift **`Blink As-Is`** toggle), Branching Flow (with constant-cruise wave playback & scenario toggles), Sequence, State Machine, and an interactive **`Propose` (`arch.diff.v1`)** editor with click-to-focus operations, undo/redo, and snapshot verification (`verifyDiff`).
@@ -46,10 +47,10 @@ Pure inheritance base hubs (`ApplicationRecord` with 200 subclasses) open as a f
 
 ![Gravity-tiered Hub Plate for ApplicationRecord in Thicket Rails 8](docs/images/thicket-apprecord-hub.png)
 
-### Confluent Hub Buses & Click-to-Pin Inspection (`Organization`)
-22 incoming relationships into `Organization` separate cleanly into two stacked confluent buses — `code_reference ×12` from mailers and pinned `belongs_to ×10` from domain models (`AuditEntry`, `Campaign`, `Catalog`, `Depot`, `Employee`, `Workspace`, …) — on a calm monochrome canvas with zero wire or label overlaps.
+### Balanced 2-Wing Hub Buses & Click-to-Pin Inspection (`Organization`)
+22 incoming relationships into `Organization` split cleanly into two balanced wings — pinned `belongs_to ×10` from domain models (`Workspace`, `Catalog`, `Depot`, `Employee`, `Campaign`, …) on the left and `code_reference ×12` from mailers on the right — with `FixtureConcern001` below center and zero wire or label overlaps.
 
-![Stacked confluent hub buses on Organization in Thicket Rails 8](docs/images/thicket-organization-bus.png)
+![Balanced 2-wing confluent hub buses on Organization in Thicket Rails 8](docs/images/thicket-organization-bus.png)
 
 ### `woods-map` Graph Overlays (Blast Radius, Flow Playback, Commit Timeline)
 With monochrome base cards, analytical overlays stand out immediately: impact distance rings (`Focus`, `1 hop`, `2 hops`, `3 hops`, `Risk`), step-by-step `GraphFlow` playback directly on the architecture canvas, or `GraphTimeline` commit-window tinting.
@@ -70,9 +71,9 @@ Canopy builds five static, self-contained files in `dist/` with zero runtime DOM
 | File | Size (gzip) | Purpose |
 | --- | --- | --- |
 | `dist/canopy-core.esm.js` | `~29 KB` | Pure, DOM-free headless library for Node, scripts, and `woods` (`.d.ts` in `dist/types/`) |
-| `dist/canopy.esm.js` | `~64 KB` | `<canopy-map>` Shadow DOM Web Component + headless core (`.d.ts` in `dist/types/`) |
-| `dist/canopy.css` | `~7 KB` | External strict-CSP stylesheet (dark/light, Okabe-Ito `data-cvd="on"`, `forced-colors`) |
-| `dist/canopy-index.worker.js` | `~13 KB` | Off-main-thread indexer, slicer, matrix, and search worker |
+| `dist/canopy.esm.js` | `~66 KB` | `<canopy-map>` Shadow DOM Web Component + headless core (`.d.ts` in `dist/types/`) |
+| `dist/canopy.css` | `~8 KB` | External strict-CSP stylesheet (dark/light, Okabe-Ito `data-cvd="on"`, `forced-colors`) |
+| `dist/canopy-index.worker.js` | `~14 KB` | Off-main-thread indexer, slicer, matrix, and search worker |
 | `dist/canopy-layout.worker.js` | `~455 KB` | Vendored `elk-worker.min.js` (lazy-loaded off main thread) |
 
 ---

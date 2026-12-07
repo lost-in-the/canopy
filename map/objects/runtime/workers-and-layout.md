@@ -3,8 +3,8 @@ type: object
 cluster: runtime
 universe: live
 status: verified
-verified_at: 2026-12-05
-commit: a3a9b6f
+verified_at: 2026-12-06
+commit: 946d601
 entity: src/component/layout-client.ts
 description: Off-main-thread ELK layout client, 2-wing balanced star layout, Index Web Worker, and same-origin Trusted-Types worker loader
 ---
@@ -22,9 +22,9 @@ Running 10k-unit slicing and ELK layout in dedicated same-origin Web Workers kee
 - Worker safety gate: `createSameOriginWorker(url, options)` validates same-origin HTTP(S) URLs and wraps via Trusted Types policy when active (`src/component/trusted-worker.ts:33`).
 - Card text measurement: `CardMeasurer` measures exact SVG text dimensions inside Shadow DOM without inline styles (`src/component/layout-client.ts:57`).
 - Fallback layout: `deterministicGridFallback()` sorts deterministically with `compareCodePoints` (`src/component/layout-client.ts:102`).
-- Balanced 2-wing star layout: `tryBalancedStarLayout()` handles pure unidirectional `>= 8`-leaf neighborhood hubs with `176px` corridors and staggered hub ports (`src/component/layout-client.ts:162-268`).
-- ELK client: `ElkLayoutClient` (`src/component/layout-client.ts:270`) uses `elk.layered` with `elk.randomSeed: '1'`, `forceNodeModelOrder: 'false'`, `nodeNodeBetweenLayers: '148'`, `edgeNodeBetweenLayers: '82'` (never places label-scoped ELK options on the root graph!).
-- Index worker: `src/worker/index.worker.ts` hosts `GraphIndex` for `load`, `apply-diff`, `overview`, `container`, `neighborhood`, `expand-hub`, and `search`.
+- Balanced 2-wing star layout: `tryBalancedStarLayout()` handles dominant-side `>= 8`-leaf (`<= 3` minor-side) neighborhood hubs with `186px` corridors, semantic `via`-grouped left/right wings, and centered below-hub placement for minor-side targets (`src/component/layout-client.ts:162-335`).
+- ELK client: `ElkLayoutClient` (`src/component/layout-client.ts:337`) uses `elk.layered` with `elk.randomSeed: '1'`, `forceNodeModelOrder: 'false'`, `edgeEdge: '18'`, `nodeNodeBetweenLayers: '148'`, `edgeNodeBetweenLayers: '82'`, and horizontal `DOWN` (`aspectRatio: '2.1'`) wrapping on `overview` slices (never places label-scoped ELK options on the root graph!).
+- Index worker: `src/worker/index.worker.ts` hosts `GraphIndex` for `load`, `apply-diff`, `overview`, `overview-matrix`, `container`, `neighborhood`, `expand-hub`, and `search`.
 
 ## Connected to
 

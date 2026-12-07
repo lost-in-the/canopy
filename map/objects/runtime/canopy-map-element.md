@@ -3,8 +3,8 @@ type: object
 cluster: runtime
 universe: live
 status: verified
-verified_at: 2026-12-05
-commit: b8050e2
+verified_at: 2026-12-06
+commit: 946d601
 entity: src/component/canopy-map.ts
 description: <canopy-map> strict-CSP Shadow DOM Web Component, SVG rendering, zoom LOD, hover/pinning, Outline, and Propose UI
 ---
@@ -19,11 +19,11 @@ Using pure DOM/SVG element creation (`document.createElement` / `document.create
 
 ## Shape
 
-- Public element & attributes: `CanopyMapElement` (`src/component/canopy-map.ts:102`), `defineCanopyElement()` (`src/component/canopy-map.ts:4276`), observed attributes `stylesheet-src`, `layout-worker-src`, `index-worker-src`, `preset`, `data-theme`, `data-cvd`.
-- Public methods: `setGraph()`, `setDiff()`, `getDiff()`, `setSlice()`, `setProvider()`, `setView()`, `setEditMode()`, `setDiffFocus()`, `setPlumbingFold()`, `setBlinkAsIs()`, `setOverviewMatrixMode()`, `setHubPlateGraphMode()`, `setBlastOverlay()`, `setFlowOverlay()`, `setTimelineOverlay()`, `clearOverlays()`, `resetLayoutPositions()`, `setExpanded()`, `loadOverview()`, `drillIntoContainer()`, `focusNeighborhood()`, `expandBoundaryCursor()`, `undoProposal()`, `redoProposal()`, `exportSvg()`, `exportPng()`, `fitToViewport()`.
-- Architecture SVG, Hub Plate & Container DSM rendering (`renderArchitectureSvg`, `renderHubPlateLayer`, `renderOverviewMatrixLayer`): monochrome resting cards with docked `facets` subtitles (`⛁ table`, `N rts · N vws`) and low-signal `code_reference` label suppression (`.low-signal`), confluent hub buses (`buildConfluentHubBuses`), `placeEdgeLabelsDeterministically(..., allPolylines)`, `.edge-halo` crossing bridges + `14px` non-scaling `.edge-path-hit` strokes, chromatic analytical lenses (`.diff-bg`, `.ov-focus`, `.ov-blast-1..3`, `.ov-risk`, `.ov-flow`, `.ov-flow-cur`, `.ov-timeline`), live Diff Scorecard + zero-shift `Blink As-Is` (`.blink-as-is`), pure-DOM/SVG `.hub-plate-layer` (gravity tiers + filter + `Star graph` toggle), and `.atlas-layer` (Top-20 Container DSM + searchable/sortable Boundary Health directory).
-- Interaction, Drag, Mobile & LOD: `75ms` hover leave-grace (`scheduleHoverLeave`), click-to-pin edges/buses (`pinnedEdgeId` / `pinnedBusId`), `Escape` & empty-canvas unpin, direct card drag with generation-keyed `localStorage` persistence (`canopy:positions:v1`, LRU of 24), readable zoom floor (`>= 0.75` on dense views), click-to-focus Proposal operations, Outline `.rel-btn` focus/hover wire highlighting, zoom-adaptive `data-lod="compact" | "detail"` (`syncSceneLod`), and `@container canopy-shell (max-width: 580px)` mobile stacking.
-- Styling & themes: all visual tokens, dark/light/`data-cvd="on"`/`forced-colors`, `.edge-halo`, `.bus-junction`, and LOD visibility rules live in `src/component/canopy.css`.
+- Public element & attributes: `CanopyMapElement` (`src/component/canopy-map.ts:150`), `defineCanopyElement()` (`src/component/canopy-map.ts:4571`), observed attributes `stylesheet-src`, `layout-worker-src`, `index-worker-src`, `preset`, `data-theme`, `data-cvd`.
+- Public methods: `setGraph()`, `setDiff()`, `getDiff()`, `setSlice()`, `setProvider()`, `setView()`, `setEditMode()`, `setDiffFocus()`, `setPlumbingFold()`, `setShowExternals()`, `setBlinkAsIs()`, `setOverviewMatrixMode()`, `setHubPlateGraphMode()`, `setBlastOverlay()`, `setFlowOverlay()`, `setTimelineOverlay()`, `clearOverlays()`, `resetLayoutPositions()`, `setExpanded()`, `loadOverview()`, `drillIntoContainer()`, `focusNeighborhood()`, `expandBoundaryCursor()`, `undoProposal()`, `redoProposal()`, `exportSvg()`, `exportPng()`, `fitToViewport()`.
+- Architecture SVG, Hub Plate & Container DSM rendering (`renderArchitectureSvg`, `renderHubPlateLayer`, `renderOverviewMatrixLayer`): monochrome resting cards with docked `facets` subtitles (`⛁ table`, `N rts · N vws`, `↗N ext`), `roundedOrthoPath()` (`src/component/canopy-map.ts:103`) `8px` orthogonal fillets, tiered resting edge weights (`.edge-ext`, `.edge-plumb`, `.dense-edges`) with `0.16` tap-to-isolate dimming, low-signal `code_reference` label suppression (`.low-signal`), confluent hub buses (`buildConfluentHubBuses`, skipped on overview), `placeEdgeLabelsDeterministically(..., allPolylines)`, `.edge-halo` crossing bridges + `14px` non-scaling `.edge-path-hit` strokes, chromatic analytical lenses (`.diff-bg`, `.ov-focus`, `.ov-blast-1..3`, `.ov-risk`, `.ov-flow`, `.ov-flow-cur`, `.ov-timeline`), live Diff Scorecard + zero-shift `Blink As-Is` (`.blink-as-is`) / Overview `Inspect diff:` CTA, pure-DOM/SVG `.hub-plate-layer` (gravity tiers + filter + `Star graph` toggle), and `.atlas-layer` (Top-20 Container DSM + sticky-header searchable/sortable Boundary Health directory).
+- Interaction, Drag, Mobile & LOD: `ResizeObserver` viewport auto-refit (preserving manual zoom/pan), `?` Legend & Shortcuts popover, `75ms` hover leave-grace (`scheduleHoverLeave`), click-to-pin edges/buses (`pinnedEdgeId` / `pinnedBusId`), `Escape` & empty-canvas unpin, direct card drag with generation-keyed `localStorage` persistence (`canopy:positions:v1`, LRU of 24), click-to-focus Proposal operations, Outline `.rel-btn` focus/hover wire highlighting, zoom-adaptive `data-lod="compact" | "detail"` (`syncSceneLod`), and `@container canopy-shell (max-width: 580px)` narrow-screen layout.
+- Styling & themes: all visual tokens, dark/light/Okabe-Ito `data-cvd="on"`/`forced-colors`, `.edge-halo`, `.bus-junction`, and LOD visibility rules live in `src/component/canopy.css`.
 
 ## Connected to
 

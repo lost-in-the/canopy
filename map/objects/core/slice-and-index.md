@@ -3,8 +3,8 @@ type: object
 cluster: core
 universe: live
 status: verified
-verified_at: 2026-12-05
-commit: b8050e2
+verified_at: 2026-12-06
+commit: 946d601
 entity: src/core/slice.ts
 description: Bounded deterministic ArchSliceV1 projection, hub containment, search, pathfinding, and diff-preserving container slicing
 ---
@@ -20,13 +20,13 @@ Sending thousands of nodes to ELK or SVG freezes the browser and creates unreada
 ## Shape
 
 - Cursor encoding: `encodeContainerCursor()`, `decodeContainerCursor()` (`src/core/slice.ts:80-95`).
-- `GraphIndex` methods (`src/core/slice.ts:112`):
-  - `buildPlumbingIndex()` (`src/core/slice.ts:142`) — precomputes strict 1:1 owned `database_table` (stripping leading `table:` prefix), `route`, `view_template`, `concern`, and pure inheritance base hubs (`>= 12` incoming `inheritance` edges, `0` non-inheritance edges). Multi-owner plumbing and diff-touched nodes are never folded.
+- `GraphIndex` methods (`src/core/slice.ts:114`):
+  - `buildPlumbingIndex()` (`src/core/slice.ts:144`) — precomputes strict 1:1 owned `database_table` (stripping leading `table:` prefix), `route`, `view_template`, `concern`, and pure inheritance base hubs (`>= 12` incoming `inheritance` edges, `0` non-inheritance edges). Multi-owner plumbing and diff-touched nodes are never folded.
   - `sliceOverview()` — groups units by `domainCluster`, `package`, or `namespace` into `syn:grp:` cards + bundled cross-group edges.
-  - `computeOverviewMatrix()` (`src/core/slice.ts:1067`) — computes a Top-20 Container Dependency Structure Matrix (`OverviewMatrixData`) plus every container's real `cohesionPct`, `leakIn`/`leakOut`, `hasDatabaseTables`, and real cross-container `foreign_key` count (`externalFkCount`).
-  - `sliceContainer()` (`src/core/slice.ts:473`) — retains container units incident to `proposed`/`modified`/`removed` edges ahead of `maxNodes`, supports `diffFocus: true` and `plumbingFold?: boolean`, attaches `degIn`/`degOut`/`facets` + `plumbingFoldedCount`, prioritizes diff edges ahead of `maxEdges`, and emits explicit status-preserving cross-container diff edges.
+  - `computeOverviewMatrix()` (`src/core/slice.ts:1111`) — computes a Top-20 Container Dependency Structure Matrix (`OverviewMatrixData`, excluding pure structural `inheritance`/`drawn_in` boilerplate) plus every container's real `cohesionPct`, `leakIn`/`leakOut`, `hasDatabaseTables`, and real cross-container `foreign_key` count (`externalFkCount`).
+  - `sliceContainer()` (`src/core/slice.ts:491`) — retains container units incident to `proposed`/`modified`/`removed` edges ahead of `maxNodes` (tightening dense containers `> 60` units to `14` internal / `24` internal edges), supports `diffFocus: true`, `plumbingFold?: boolean`, and `showExternals?: boolean` (always preserving diff-touched external proxies, tracking `hiddenExternalsCount` and per-unit `facets.externalCount`), attaches `degIn`/`degOut`/`facets` + `plumbingFoldedCount`, prioritizes diff edges ahead of `maxEdges`, and emits explicit status-preserving cross-container diff edges.
   - Graph overlays (`src/core/overlays.ts`): `resolveBlastOverlay()`, `resolveFlowOverlay()`, and `resolveTimelineWindow()` match typed `(identifier, type)` references from `woods-map` (`BlastRadius`, `GraphFlow`, `GraphTimeline`) onto the active `ArchSliceV1`.
-  - `sliceNeighborhood()` (`src/core/slice.ts:709`), `buildHubPlate()` (`src/core/slice.ts:267`), & `expandHubBucket()` — automatic hub containment with paginated `hub:` cursors supporting `::` Ruby namespaces, plus gravity-tiered `HubPlateData` for pure inheritance base hubs.
+  - `sliceNeighborhood()` (`src/core/slice.ts:753`), `buildHubPlate()` (`src/core/slice.ts:283`), & `expandHubBucket()` — automatic hub containment with paginated `hub:` cursors supporting `::` Ruby namespaces, plus gravity-tiered `HubPlateData` for pure inheritance base hubs.
   - `searchUnits()` & `findShortestPath()` — deterministic code-point sorted search and BFS pathing.
 
 ## Connected to
