@@ -31,6 +31,8 @@ export interface OperationTarget {
 export interface EditorPanelContext {
   root: ShadowRoot;
   diffDraft: DiffDraft;
+  getDraft: () => DiffDraft | null;
+  getAppliedGraph: () => ArchGraphV1 | null;
   lastOpResults: OpApplyResult[];
   editorTab: EditorTab;
   presetId: string;
@@ -146,11 +148,13 @@ function renderAddNodeForm(ctx: EditorPanelContext): void {
 
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
+    const currentDraft = ctx.getDraft();
+    if (!currentDraft) return;
     const identifier = identInput.value.trim();
     if (!identifier) return;
     const groupVal = groupInput.value.trim();
     const memberships: Partial<Record<GroupingMode, string>> = groupVal ? { [ctx.groupingMode]: groupVal } : {};
-    const { draft, nodeId } = draftAddNode(ctx.diffDraft, {
+    const { draft, nodeId } = draftAddNode(currentDraft, {
       identifier,
       type: kindSelect.value,
       memberships,
@@ -233,13 +237,15 @@ function renderAddEdgeForm(ctx: EditorPanelContext): void {
 
   form.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    if (!ctx.appliedGraph) return;
+    const currentDraft = ctx.getDraft();
+    const currentGraph = ctx.getAppliedGraph();
+    if (!currentDraft || !currentGraph) return;
     if (srcSelect.value === tgtSelect.value) {
       ctx.onNotice('Choose two different nodes for a proposed edge.', true);
       return;
     }
     try {
-      const { draft } = draftAddEdge(ctx.diffDraft, ctx.appliedGraph, {
+      const { draft } = draftAddEdge(currentDraft, currentGraph, {
         source: srcSelect.value,
         target: tgtSelect.value,
         via: viaSelect.value,
@@ -297,8 +303,9 @@ function renderSelectedNodeEditor(ctx: EditorPanelContext): void {
   const renameBtn = h('button', { type: 'submit', class: 'ed-btn-sm' }, 'Rename');
   renameForm.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    if (!labelInput.value.trim() || labelInput.value.trim() === sn.label) return;
-    const { draft } = draftUpdateNode(ctx.diffDraft, {
+    const currentDraft = ctx.getDraft();
+    if (!currentDraft || !labelInput.value.trim() || labelInput.value.trim() === sn.label) return;
+    const { draft } = draftUpdateNode(currentDraft, {
       nodeId: sn.id,
       patch: { label: labelInput.value.trim() },
       rationale: `Rename ${sn.label} to ${labelInput.value.trim()}`
@@ -320,8 +327,9 @@ function renderSelectedNodeEditor(ctx: EditorPanelContext): void {
   const moveBtn = h('button', { type: 'submit', class: 'ed-btn-sm' }, 'Move');
   moveForm.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    if (!moveSelect.value || moveSelect.value === curGroup) return;
-    const { draft } = draftMoveNode(ctx.diffDraft, {
+    const currentDraft = ctx.getDraft();
+    if (!currentDraft || !moveSelect.value || moveSelect.value === curGroup) return;
+    const { draft } = draftMoveNode(currentDraft, {
       nodeId: sn.id,
       groupingMode: ctx.groupingMode,
       newParentGroup: moveSelect.value,
@@ -344,8 +352,9 @@ function renderSelectedNodeEditor(ctx: EditorPanelContext): void {
   const noteBtn = h('button', { type: 'submit', class: 'ed-btn-sm' }, '+ Note');
   noteForm.addEventListener('submit', (ev) => {
     ev.preventDefault();
-    if (!noteInput.value.trim()) return;
-    const { draft } = draftAddNote(ctx.diffDraft, {
+    const currentDraft = ctx.getDraft();
+    if (!currentDraft || !noteInput.value.trim()) return;
+    const { draft } = draftAddNote(currentDraft, {
       targetId: sn.id,
       text: noteInput.value.trim()
     });
@@ -376,7 +385,9 @@ function renderSelectedNodeEditor(ctx: EditorPanelContext): void {
           'Async'
         );
         asyncBtn.addEventListener('click', () => {
-          const { draft } = draftRewireEdge(ctx.diffDraft, {
+          const currentDraft = ctx.getDraft();
+          if (!currentDraft) return;
+          const { draft } = draftRewireEdge(currentDraft, {
             edgeId: e.id,
             expect: { source: e.source, target: e.target },
             newVia: 'enqueue',
@@ -393,7 +404,9 @@ function renderSelectedNodeEditor(ctx: EditorPanelContext): void {
         '×'
       );
       delBtn.addEventListener('click', () => {
-        const { draft } = draftRemoveEdge(ctx.diffDraft, {
+        const currentDraft = ctx.getDraft();
+        if (!currentDraft) return;
+        const { draft } = draftRemoveEdge(currentDraft, {
           edgeId: e.id,
           expect: { source: e.source, target: e.target },
           rationale: `Remove ${e.via ?? 'call'} edge to ${peer}`
@@ -415,7 +428,9 @@ function renderSelectedNodeEditor(ctx: EditorPanelContext): void {
       `Propose Removing ${sn.label}`
     );
     rmBtn.addEventListener('click', () => {
-      const { draft } = draftRemoveNode(ctx.diffDraft, {
+      const currentDraft = ctx.getDraft();
+      if (!currentDraft) return;
+      const { draft } = draftRemoveNode(currentDraft, {
         nodeId: sn.id,
         cascade: 'edges',
         rationale: `Retire ${sn.label}`
@@ -496,7 +511,9 @@ export function renderEditorLedgerView(ctx: EditorPanelContext): void {
     );
     del.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      ctx.onCommitDraft(draftDeleteOp(ctx.diffDraft, op.opId), `Removed ${desc.badge}`);
+      const currentDraft = ctx.getDraft();
+      if (!currentDraft) return;
+      ctx.onCommitDraft(draftDeleteOp(currentDraft, op.opId), `Removed ${desc.badge}`);
     });
     li.append(main, del);
     ctx.edOpListEl.appendChild(li);

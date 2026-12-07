@@ -15,6 +15,7 @@
   --c-rule: var(--rule, #3B3942);
   --c-rule2: var(--rule2, #4A4852);
   --c-select: var(--select, #B580BC);
+  --c-select-fg: #FFFFFF;
   --c-link: var(--link, #7EB1D4);
   --c-fresh: var(--fresh, #7DAA9E);
   --c-mod: var(--mod, #F1B73A);
@@ -45,6 +46,7 @@
   --c-rule: #37343F;
   --c-rule2: #45414E;
   --c-select: #B993F2;
+  --c-select-fg: #16141C;
   --c-link: #86B9D9;
   --c-fresh: #7EF1AE;
   --c-mod: #EBCA47;
@@ -66,6 +68,7 @@
   --c-rule: #4A4459;
   --c-rule2: #8C82A6;
   --c-select: #D2BBFF;
+  --c-select-fg: #0E0D12;
   --c-link: #F4F1FA;
   --c-fresh: #8FF5BC;
   --c-mod: #F2D768;
@@ -87,6 +90,7 @@
   --c-rule: #D8DCE2;
   --c-rule2: #BFC5CE;
   --c-select: #7E4384;
+  --c-select-fg: #FFFFFF;
   --c-link: #3B5F8A;
   --c-fresh: #2F6E61;
   --c-mod: #8A5D00;
@@ -413,9 +417,6 @@ svg.scene.panning { cursor: grabbing; }
   stroke-width: 2.3;
   fill: color-mix(in srgb, var(--c-fresh) 14%, var(--c-bg));
 }
-.node-g.filtered-out { opacity: 0.14; pointer-events: none; }
-.edge-g.filtered-out,
-.edge-lbl-g.filtered-out { opacity: 0.08; pointer-events: none; }
 
 /* In-place Blink As-Is (zero layout shift!) */
 .scene.blink-asis .node-g.status-proposed { opacity: 0.14 !important; }
@@ -566,6 +567,19 @@ svg.scene.panning { cursor: grabbing; }
 .edge-lbl-g.diff-bg { opacity: 0.38; transition: opacity 0.14s ease; }
 .edge-lbl-g.diff-bg:hover { opacity: 1; }
 
+/* Live slice filters take precedence over Diff de-emphasis and interactive label rules */
+.scene .node-g.filtered-out,
+.scene .node-g.diff-bg.filtered-out,
+.scene .node-g.diff-bg.filtered-out:hover { opacity: 0.14; pointer-events: none; }
+.scene .edge-g.filtered-out,
+.scene .edge-g.diff-bg.filtered-out,
+.scene .edge-g.diff-bg.filtered-out:hover,
+.scene .edge-lbl-g.filtered-out,
+.scene .edge-lbl-g[data-edge-id].filtered-out,
+.scene .edge-lbl-g[data-bus-id].filtered-out,
+.scene .edge-lbl-g.diff-bg.filtered-out,
+.scene .edge-lbl-g.diff-bg.filtered-out:hover { opacity: 0.08; pointer-events: none; }
+
 /* v1.3 woods-map parity Overlays (Blast Radius, Flow Overlay, Commit Timeline) */
 .node-g.ov-dimmed { opacity: 0.22; }
 .edge-g.ov-dimmed { opacity: 0.14; }
@@ -703,7 +717,7 @@ svg.scene.panning { cursor: grabbing; }
 .ov-btn.blink-btn.active:hover,
 .ov-btn.blink-btn.active:focus-visible {
   background: var(--c-select);
-  color: #FFFFFF;
+  color: var(--c-select-fg);
   border-color: var(--c-select);
   font-weight: 600;
 }

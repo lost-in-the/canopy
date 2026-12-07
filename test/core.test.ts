@@ -1019,6 +1019,9 @@ describe('woods-map v0.2 readiness: URL parity, externals budget, snapshot expir
     expect(woodsMapUnitUrl('/woods', 'route', 'Order#create?x=1')).toBe(
       '/woods/units/route/Order%23create%3Fx=1'
     );
+    expect(woodsMapUnitUrl('/woods', 'custom/model', 'Admin::Order')).toBe(
+      '/woods/units/custom%2Fmodel/Admin::Order'
+    );
   });
 
   it('sliceContainer hides external ghost cards by default, stamps externalCount badges, and preserves diff-touched externals', () => {
@@ -1067,9 +1070,12 @@ describe('woods-map v0.2 readiness: URL parity, externals budget, snapshot expir
     const applied = applyDiff(graph, diff);
     const diffIdx = new GraphIndex(applied.graph);
     const diffSlice = diffIdx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Billing', showExternals: false });
-    expect(diffSlice.nodes.some((n) => n.kind === 'external' && n.label === 'Accounts')).toBe(true);
-    expect(diffSlice.edges.some((e) => e.source === svcId && e.status === 'removed')).toBe(true);
-    expect(custId).toBeTruthy();
+    const accountsProxy = diffSlice.nodes.find((n) => n.kind === 'external' && n.label === 'Accounts');
+    expect(accountsProxy).toBeDefined();
+    expect(
+      diffSlice.edges.some((e) => e.source === svcId && e.target === accountsProxy!.id && e.status === 'removed')
+    ).toBe(true);
+    expect(diffSlice.nodes.some((n) => n.id === custId)).toBe(false);
   });
 
   it('WoodsMapDataProvider throws WoodsMapSnapshotExpiredError on HTTP 409/410 responses', async () => {
@@ -1145,13 +1151,37 @@ describe('woods-map v0.2 readiness: URL parity, externals budget, snapshot expir
     expect(afterReport.summary.unrealized).toBe(0);
   });
 
-  it('rejects prototype-pollution keys in node metadata & diff patches', () => {
+  it('rejects prototype-pollution keys in node metadata & array own props, and handles deep nesting iteratively', () => {
     const poisoned = JSON.parse(
       '{"schemaVersion":"arch.graph.v1","generation":"g1","preset":"rails-woods","nodes":[{"id":"n_1","identifier":"A","type":"model","metrics":{"__proto__":{"polluted":true}}}],"edges":[]}'
     );
     const res = validateGraph(poisoned);
     expect(res.valid).toBe(false);
     expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // Array with forbidden own property (e.g. constructor) must also be caught
+    const arrPoisonNodes: unknown[] = [{ id: 'n_1', identifier: 'A', type: 'model' }];
+    Object.defineProperty(arrPoisonNodes, 'constructor', { value: { bad: true }, enumerable: true });
+    const arrRes = validateGraph({
+      schemaVersion: 'arch.graph.v1',
+      generation: 'g1',
+      preset: 'rails-woods',
+      nodes: arrPoisonNodes,
+      edges: []
+    });
+    expect(arrRes.valid).toBe(false);
+
+    // Deeply nested details object (15,000 levels) must not overflow the call stack
+    let deep: Record<string, unknown> = { leaf: true };
+    for (let i = 0; i < 15000; i++) deep = { next: deep };
+    const deepRes = validateGraph({
+      schemaVersion: 'arch.graph.v1',
+      generation: 'g1',
+      preset: 'rails-woods',
+      nodes: [{ id: 'n_1', identifier: 'A', type: 'model', details: { nested: deep } }],
+      edges: []
+    });
+    expect(deepRes.valid).toBe(true);
   });
 
   it('evaluateFlow skips spans outside active scenario and layoutStateMachine handles unknown transitions', () => {

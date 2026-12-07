@@ -368,6 +368,12 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       sr.querySelector('[data-action="toggle-editor"]').click();
       const editorVisible = !sr.querySelector('.editor-panel').classList.contains('hidden');
 
+      // Rename proposal title first, then submit Add Node (regression check: title must NOT revert!)
+      const titleInput = sr.querySelector('.editor-panel input[aria-label="Proposal title"]');
+      const customTitle = 'Telemetry Async Fanout v2';
+      titleInput.value = customTitle;
+      titleInput.dispatchEvent(new Event('change', { bubbles: true }));
+
       // Switch to + Node tab and propose Telemetry::BatchFlusher
       sr.querySelector('[data-ed-tab="add-node"]').click();
       sr.querySelector('#ed-node-ident').value = 'Telemetry::BatchFlusher';
@@ -375,6 +381,8 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       sr.querySelector('#ed-node-rat').value = 'Async batch flush publisher';
       sr.querySelector('[data-ed-form="add-node"]').dispatchEvent(new Event('submit', { cancelable: true, bubbles: true }));
       await new Promise((r) => setTimeout(r, 250));
+
+      const titlePreserved = map.getDiff()?.title === customTitle;
 
       const stayedInTelemetry = map.activeSlice?.viewKind === 'container';
       const hasFlusherCard = (map.activeSlice?.nodes ?? []).some((n) => n.label === 'BatchFlusher' && n.status === 'proposed');
@@ -410,6 +418,7 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
         editorVisible,
         stayedInTelemetry,
         hasFlusherCard,
+        titlePreserved,
         opsBefore,
         opsAfterAdd,
         opsAfterUndo,
@@ -520,9 +529,13 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       map.clearFilters();
       const filteredOutAfterClear = sr.querySelectorAll('.filtered-out').length;
 
+      // Test non-diff external proxy reveal/hide transition cleanly in Sensors
+      await map.drillIntoContainer('Sensors');
+      const extHiddenBefore = sr.querySelectorAll('.card-rect.kind-external').length;
       await map.setShowExternals(true);
       const extShownCount = sr.querySelectorAll('.card-rect.kind-external').length;
       await map.setShowExternals(false);
+      const extHiddenAfter = sr.querySelectorAll('.card-rect.kind-external').length;
 
       return {
         diffFocusCards,
@@ -546,7 +559,9 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
         filteredOutNodesCount,
         filteredOutEdgesCount,
         filteredOutAfterClear,
-        extShownCount
+        extHiddenBefore,
+        extShownCount,
+        extHiddenAfter
       };
     });
 
@@ -641,6 +656,7 @@ try {
     strictTT.editorCheck.editorVisible &&
     strictTT.editorCheck.stayedInTelemetry &&
     strictTT.editorCheck.hasFlusherCard &&
+    strictTT.editorCheck.titlePreserved &&
     strictTT.editorCheck.opsAfterAdd === strictTT.editorCheck.opsBefore + 1 &&
     strictTT.editorCheck.opsAfterUndo === strictTT.editorCheck.opsBefore &&
     strictTT.editorCheck.opsAfterRedo === strictTT.editorCheck.opsBefore + 1 &&
@@ -668,7 +684,9 @@ try {
     strictTT.overlayCheck.filteredOutNodesCount > 0 &&
     strictTT.overlayCheck.filteredOutEdgesCount > 0 &&
     strictTT.overlayCheck.filteredOutAfterClear === 0 &&
-    strictTT.overlayCheck.extShownCount >= 0 &&
+    strictTT.overlayCheck.extHiddenBefore === 0 &&
+    strictTT.overlayCheck.extShownCount > 0 &&
+    strictTT.overlayCheck.extHiddenAfter === 0 &&
     blockedRes.result.overview.engine === 'grid-fallback' &&
     onlyWorkerViolations;
 

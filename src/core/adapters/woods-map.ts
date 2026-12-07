@@ -609,7 +609,7 @@ function escapeWoodsMapPath(value: string): string {
 /** Builds a `WoodsMap` HTML unit inspector URL matching `config/routes.rb` (`/units/:type/*identifier`). */
 export function woodsMapUnitUrl(baseUrl: string, type: string, identifier: string): string {
   const root = baseUrl.replace(/\/+$/, '');
-  return `${root}/units/${escapeWoodsMapPath(type)}/${escapeWoodsMapPath(identifier)}`;
+  return `${root}/units/${escapeWoodsMapPath(type).replace(/\//g, '%2F')}/${escapeWoodsMapPath(identifier)}`;
 }
 
 /**

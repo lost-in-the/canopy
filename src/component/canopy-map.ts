@@ -1332,13 +1332,13 @@ export class CanopyMapElement extends HTMLElement {
   /** Toggle multi-unit pick mode (e.g. for Guide context selection). */
   setPickMode(enabled: boolean): void {
     this.pickMode = enabled;
-    this.applyHighlightClasses();
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
   }
 
   /** Replace the picked unit IDs and update canvas styling. */
   setPickedNodes(nodeIds: string[]): void {
     this.pickedNodeIds = new Set(nodeIds);
-    this.applyHighlightClasses();
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
   }
 
   /** Return currently picked unit IDs in insertion order. */
@@ -1352,7 +1352,7 @@ export class CanopyMapElement extends HTMLElement {
     this.hoveredEdgeId = null;
     this.hoveredBusId = null;
     this.hoveredNodeId = nodeId;
-    this.applyHighlightClasses();
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
   }
 
   /** Externally highlight an edge (e.g. when hovering a row in a host edge table). */
@@ -1361,28 +1361,28 @@ export class CanopyMapElement extends HTMLElement {
     this.hoveredNodeId = null;
     this.hoveredBusId = null;
     this.hoveredEdgeId = edgeId;
-    this.applyHighlightClasses();
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
   }
 
   /** Live filter visible nodes by unit type/kind; pass null or [] to clear. */
   setTypeFilter(types: string[] | null): void {
     const normalized = (types ?? []).map((t) => t.trim().toLowerCase()).filter(Boolean);
     this.typeFilter = normalized.length > 0 ? new Set(normalized) : null;
-    this.applyHighlightClasses();
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
   }
 
   /** Live filter visible edges by `via` relation; pass null or [] to clear. */
   setViaFilter(vias: string[] | null): void {
     const normalized = (vias ?? []).map((v) => v.trim().toLowerCase()).filter(Boolean);
     this.viaFilter = normalized.length > 0 ? new Set(normalized) : null;
-    this.applyHighlightClasses();
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
   }
 
   /** Clear all live type and via slice filters. */
   clearFilters(): void {
     this.typeFilter = null;
     this.viaFilter = null;
-    this.applyHighlightClasses();
+    if (this.viewMode === 'architecture') this.applyHighlightClasses();
   }
 
   async setOverviewMatrixMode(enabled: boolean): Promise<void> {
@@ -1652,7 +1652,7 @@ export class CanopyMapElement extends HTMLElement {
     this.blinkAsIs = false;
     this.svgScene.classList.remove('blink-asis');
     this.renderOverlayBar();
-    this.applyHighlightClasses();
+    this.applyHighlightClasses(false);
 
     // Smart readable viewport fit: clamp automatic zoom >= READABLE_ZOOM centered on diff / overlay / hub focus
     this.fitSmart();
@@ -1671,6 +1671,8 @@ export class CanopyMapElement extends HTMLElement {
     this.dispatchEvent(new CustomEvent('canopy:rendered', {
       detail: { view: 'architecture', slice, layout, generation: slice.generation }
     }));
+    // Emit cleared hover after commit completes so host listeners switching views cannot be overwritten
+    this.emitHoverChangeIfNeeded();
     return true;
   }
 
@@ -2086,7 +2088,7 @@ export class CanopyMapElement extends HTMLElement {
       this.nodesG.appendChild(g);
     }
 
-    this.applyHighlightClasses();
+    this.applyHighlightClasses(false);
   }
 
   // ---------- v1.1 Branching Flow / Lanes View ----------
@@ -2348,7 +2350,7 @@ export class CanopyMapElement extends HTMLElement {
       const sn = sliceById.get(id);
       return {
         nodeId: id,
-        identifier: gn?.identifier ?? sn?.label ?? id,
+        identifier: gn?.identifier ?? sn?.identifier ?? sn?.label ?? id,
         type: gn?.type ?? sn?.type ?? 'unit',
         label: gn?.label ?? sn?.label ?? id
       };
@@ -2378,7 +2380,7 @@ export class CanopyMapElement extends HTMLElement {
           nodeId,
           edgeId,
           busId,
-          identifier: gn?.identifier ?? sn?.label ?? null,
+          identifier: gn?.identifier ?? sn?.identifier ?? sn?.label ?? null,
           type: gn?.type ?? sn?.type ?? null
         },
         bubbles: true,
@@ -2442,18 +2444,20 @@ export class CanopyMapElement extends HTMLElement {
     void this.focusNeighborhood(nodeId);
   }
 
-  private applyHighlightClasses(): void {
-    const edgeFocusId = this.hoveredEdgeId ?? this.pinnedEdgeId;
+  private applyHighlightClasses(emitHover = true): void {
+    const busMap = new Map(this.activeBuses.map((b) => [b.busId, b]));
+    // Live hover (edge, bus, or explicit node highlight) temporarily overrides pinned edge/bus without clearing the pin
+    const hasLiveNodeHover = Boolean(this.hoveredNodeId && !this.hoveredEdgeId && !this.hoveredBusId);
+    const edgeFocusId = this.hoveredEdgeId ?? (hasLiveNodeHover ? null : this.pinnedEdgeId);
     const focusedEdge = edgeFocusId && this.currentSlice
       ? this.currentSlice.edges.find((e) => e.id === edgeFocusId) ?? null
       : null;
 
-    const busMap = new Map(this.activeBuses.map((b) => [b.busId, b]));
     const focusedEdgeBus = focusedEdge
       ? this.activeBuses.find((b) => b.memberEdgeIds.includes(focusedEdge.id)) ?? null
       : null;
 
-    const busFocusId = focusedEdge ? null : (this.hoveredBusId ?? this.pinnedBusId);
+    const busFocusId = focusedEdge ? null : (this.hoveredBusId ?? (hasLiveNodeHover ? null : this.pinnedBusId));
     const focusedBus = busFocusId ? busMap.get(busFocusId) ?? null : null;
 
     const focus = (focusedEdge || focusedBus) ? null : (this.hoveredNodeId ?? this.selectedNodeId);
@@ -2555,6 +2559,21 @@ export class CanopyMapElement extends HTMLElement {
       g.classList.toggle('ov-dimmed', Boolean(hasOverlay && !hasAnyFocus && !inOverlay));
     }
 
+    const busHasPassingMember = new Map<string, boolean>();
+    for (const bus of this.activeBuses) {
+      let passes = false;
+      for (const memberEid of bus.memberEdgeIds) {
+        const me = sliceEdgeById.get(memberEid);
+        if (!me) continue;
+        const mVia = typeof me.via === 'string' ? me.via.toLowerCase() : '';
+        if (this.viaFilter && (!mVia || !this.viaFilter.has(mVia))) continue;
+        if (filteredOutNodes.has(me.source) || filteredOutNodes.has(me.target)) continue;
+        passes = true;
+        break;
+      }
+      busHasPassingMember.set(bus.busId, passes);
+    }
+
     const highlightedEdges: SVGGElement[] = [];
     for (const g of this.edgesG.querySelectorAll<SVGGElement>('.edge-g')) {
       const eid = g.dataset.edgeId;
@@ -2593,12 +2612,16 @@ export class CanopyMapElement extends HTMLElement {
       const inOverlay = ovFlowEdge || ovBlastEdge || ovTimelineEdge;
       const se = eid ? sliceEdgeById.get(eid) : undefined;
       const busObj = bid ? busMap.get(bid) : undefined;
-      const edgeVia = (se?.via ?? busObj?.via ?? '').toLowerCase();
-      const isEdgeFilteredOut = Boolean(
-        (this.viaFilter && (!edgeVia || !this.viaFilter.has(edgeVia))) ||
-          (g.dataset.source && filteredOutNodes.has(g.dataset.source)) ||
-          (g.dataset.target && filteredOutNodes.has(g.dataset.target))
-      );
+      const rawVia = se?.via ?? busObj?.via;
+      const edgeVia = typeof rawVia === 'string' ? rawVia.toLowerCase() : '';
+      const isEdgeFilteredOut =
+        bid && !eid
+          ? Boolean((this.viaFilter || this.typeFilter) && !busHasPassingMember.get(bid))
+          : Boolean(
+              (this.viaFilter && (!edgeVia || !this.viaFilter.has(edgeVia))) ||
+                (g.dataset.source && filteredOutNodes.has(g.dataset.source)) ||
+                (g.dataset.target && filteredOutNodes.has(g.dataset.target))
+            );
 
       g.classList.toggle('filtered-out', isEdgeFilteredOut);
       g.classList.toggle('dimmed', Boolean(hasAnyFocus && !isConn));
@@ -2662,12 +2685,15 @@ export class CanopyMapElement extends HTMLElement {
       const ovEdgeHit = ovFlowLbl || ovBlastLbl || ovTimelineLbl;
       const seLbl = eid ? sliceEdgeById.get(eid) : undefined;
       const busLblObj = bid ? busMap.get(bid) : undefined;
-      const lblVia = (seLbl?.via ?? busLblObj?.via ?? '').toLowerCase();
-      const isLblFilteredOut = Boolean(
-        (this.viaFilter && (!lblVia || !this.viaFilter.has(lblVia))) ||
-          (lg.dataset.source && filteredOutNodes.has(lg.dataset.source)) ||
-          (lg.dataset.target && filteredOutNodes.has(lg.dataset.target))
-      );
+      const rawLblVia = seLbl?.via ?? busLblObj?.via;
+      const lblVia = typeof rawLblVia === 'string' ? rawLblVia.toLowerCase() : '';
+      const isLblFilteredOut = bid
+        ? Boolean((this.viaFilter || this.typeFilter) && !busHasPassingMember.get(bid))
+        : Boolean(
+            (this.viaFilter && (!lblVia || !this.viaFilter.has(lblVia))) ||
+              (lg.dataset.source && filteredOutNodes.has(lg.dataset.source)) ||
+              (lg.dataset.target && filteredOutNodes.has(lg.dataset.target))
+          );
       lg.classList.toggle('filtered-out', isLblFilteredOut);
       lg.classList.toggle('dimmed', Boolean(hasAnyFocus && !isConn));
       lg.classList.toggle('highlighted', active);
@@ -2679,7 +2705,7 @@ export class CanopyMapElement extends HTMLElement {
       if (active || ovEdgeHit) highlightedLabels.push(lg);
     }
     for (const lg of highlightedLabels) this.edgeLabelsG.appendChild(lg);
-    this.emitHoverChangeIfNeeded();
+    if (emitHover) this.emitHoverChangeIfNeeded();
   }
 
   private formatScopeLabel(slice: ArchSliceV1): string {
@@ -2904,6 +2930,8 @@ export class CanopyMapElement extends HTMLElement {
     return {
       root: this.root,
       diffDraft: this.diffDraft,
+      getDraft: () => this.diffDraft,
+      getAppliedGraph: () => this.appliedGraph,
       lastOpResults: this.lastOpResults,
       editorTab: this.editorTab,
       presetId: this.presetId,

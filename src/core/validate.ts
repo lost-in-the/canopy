@@ -17,21 +17,20 @@ const VALID_VIEW_KINDS = new Set<SliceViewKind>([
 
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
-function findForbiddenKeyPath(v: unknown, path: string, seen = new Set<unknown>()): string | null {
-  if (typeof v !== 'object' || v === null) return null;
-  if (seen.has(v)) return null;
-  seen.add(v);
-  if (Array.isArray(v)) {
-    for (let i = 0; i < v.length; i++) {
-      const hit = findForbiddenKeyPath(v[i], `${path}[${i}]`, seen);
-      if (hit) return hit;
+function findForbiddenKeyPath(root: unknown, rootPath: string): string | null {
+  const seen = new Set<unknown>();
+  const stack: Array<{ value: unknown; path: string }> = [{ value: root, path: rootPath }];
+  while (stack.length > 0) {
+    const { value, path } = stack.pop()!;
+    if (typeof value !== 'object' || value === null || seen.has(value)) continue;
+    seen.add(value);
+    const rec = value as Record<string, unknown>;
+    const isArr = Array.isArray(value);
+    for (const key of Object.keys(rec)) {
+      if (FORBIDDEN_KEYS.has(key)) return `${path}.${key}`;
+      const childPath = isArr && /^\d+$/.test(key) ? `${path}[${key}]` : `${path}.${key}`;
+      stack.push({ value: rec[key], path: childPath });
     }
-    return null;
-  }
-  for (const key of Object.keys(v as Record<string, unknown>)) {
-    if (FORBIDDEN_KEYS.has(key)) return `${path}.${key}`;
-    const hit = findForbiddenKeyPath((v as Record<string, unknown>)[key], `${path}.${key}`, seen);
-    if (hit) return hit;
   }
   return null;
 }
