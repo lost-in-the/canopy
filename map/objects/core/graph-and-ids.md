@@ -4,7 +4,7 @@ cluster: core
 universe: live
 status: verified
 verified_at: 2026-12-06
-commit: a3a9b6f
+commit: 1438dd5
 entity: src/core/types.ts
 description: Canonical ArchGraphV1 schema, SHA-256 node/edge IDs, presets, validation, and Woods/WoodsMap adapters
 ---

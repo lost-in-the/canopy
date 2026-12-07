@@ -4,7 +4,7 @@ cluster: runtime
 universe: live
 status: verified
 verified_at: 2026-12-06
-commit: 946d601
+commit: 1438dd5
 entity: src/component/canopy-map.ts
 description: <canopy-map> strict-CSP Shadow DOM Web Component, SVG rendering, zoom LOD, hover/pinning, Outline, and Propose UI
 ---
