@@ -596,11 +596,20 @@ export interface WoodsMapDataProviderOptions {
   edgeLimit?: number;
 }
 
+/** Escapes a path segment matching Rails route globbing (RFC 3986 unreserved + sub-delims + `:`, `@`, `/`). */
+function escapeWoodsMapPath(value: string): string {
+  return Array.from(new TextEncoder().encode(value), (byte) => {
+    const ch = String.fromCharCode(byte);
+    return byte < 128 && /[A-Za-z0-9\-._~!$&'()*+,;=:@/]/.test(ch)
+      ? ch
+      : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`;
+  }).join('');
+}
+
 /** Builds a `WoodsMap` HTML unit inspector URL matching `config/routes.rb` (`/units/:type/*identifier`). */
 export function woodsMapUnitUrl(baseUrl: string, type: string, identifier: string): string {
   const root = baseUrl.replace(/\/+$/, '');
-  const encodedPath = identifier.split('/').map(encodeURIComponent).join('/');
-  return `${root}/units/${encodeURIComponent(type)}/${encodedPath}`;
+  return `${root}/units/${escapeWoodsMapPath(type)}/${escapeWoodsMapPath(identifier)}`;
 }
 
 /**
@@ -740,6 +749,11 @@ export function createWoodsMapDataProvider(opts: WoodsMapDataProviderOptions): D
         headers: { Accept: 'application/json' },
         signal: req.signal
       });
+      if (res.status === 409 || res.status === 410) {
+        const err = new WoodsMapSnapshotExpiredError(req.generation ?? 'unknown');
+        opts.onSnapshotExpired?.(err);
+        throw err;
+      }
       if (!res.ok) throw new Error(`WoodsMap /search/palette failed (${res.status})`);
       const payload = (await res.json()) as WoodsMapPalettePayload;
 

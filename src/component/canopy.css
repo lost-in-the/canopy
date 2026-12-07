@@ -32,6 +32,48 @@
   box-sizing: border-box;
 }
 
+:host([data-theme="violet"]),
+:host([theme="violet"]) {
+  --c-bg: #1B1A20;
+  --c-panel: #222128;
+  --c-surface: #222128;
+  --c-hover: #2A2831;
+  --c-bright: #F7F5FA;
+  --c-text: #ECE9F2;
+  --c-mut: #AAA5B5;
+  --c-dim: #9C97A8;
+  --c-rule: #37343F;
+  --c-rule2: #45414E;
+  --c-select: #B993F2;
+  --c-link: #86B9D9;
+  --c-fresh: #7EF1AE;
+  --c-mod: #EBCA47;
+  --c-hot: #F59A52;
+  --c-risk: #FF6B61;
+  color-scheme: dark;
+}
+
+:host([data-theme="hc"]),
+:host([theme="hc"]) {
+  --c-bg: #0E0D12;
+  --c-panel: #17151D;
+  --c-surface: #17151D;
+  --c-hover: #1E1B26;
+  --c-bright: #FFFFFF;
+  --c-text: #F4F1FA;
+  --c-mut: #D3CCE2;
+  --c-dim: #C3BBD4;
+  --c-rule: #4A4459;
+  --c-rule2: #8C82A6;
+  --c-select: #D2BBFF;
+  --c-link: #F4F1FA;
+  --c-fresh: #8FF5BC;
+  --c-mod: #F2D768;
+  --c-hot: #FFB070;
+  --c-risk: #FF9A92;
+  color-scheme: dark;
+}
+
 :host([data-theme="light"]),
 :host([theme="light"]) {
   --c-bg: #FCFCFD;
@@ -366,6 +408,14 @@ svg.scene.panning { cursor: grabbing; }
 .node-g.flow-active .card-rect { stroke: var(--c-select); stroke-width: 2.1; fill: color-mix(in srgb, var(--c-select) 10%, var(--c-bg)); }
 .node-g:hover .card-rect,
 .node-g.selected .card-rect { stroke: var(--c-select); stroke-width: 2; }
+.node-g.picked .card-rect {
+  stroke: var(--c-fresh);
+  stroke-width: 2.3;
+  fill: color-mix(in srgb, var(--c-fresh) 14%, var(--c-bg));
+}
+.node-g.filtered-out { opacity: 0.14; pointer-events: none; }
+.edge-g.filtered-out,
+.edge-lbl-g.filtered-out { opacity: 0.08; pointer-events: none; }
 
 /* In-place Blink As-Is (zero layout shift!) */
 .scene.blink-asis .node-g.status-proposed { opacity: 0.14 !important; }

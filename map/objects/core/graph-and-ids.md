@@ -3,7 +3,7 @@ type: object
 cluster: core
 universe: live
 status: verified
-verified_at: 2026-12-05
+verified_at: 2026-12-06
 commit: a3a9b6f
 entity: src/core/types.ts
 description: Canonical ArchGraphV1 schema, SHA-256 node/edge IDs, presets, validation, and Woods/WoodsMap adapters
@@ -21,9 +21,9 @@ Canopy shares node and edge IDs byte-for-byte with Ruby's `WoodsMap::GraphElemen
 
 - Core contracts & schemas: `ArchGraphV1`, `ArchNode`, `ArchEdge`, `ArchFlow`, `ArchStateMachine`, `DataProvider` (`src/core/types.ts:15-380`, mirrored in `schemas/arch.graph.v1.schema.json`).
 - Pure-JS SHA-256 & identity helpers: `canopyNodeId()`, `canopyEdgeId()`, `compareCodePoints()`, `SYNTHETIC_PREFIX = 'syn:'` (`src/core/ids.ts:3-93`, `src/core/sha256.ts`).
-- Woods/WoodsMap parity & ingestion: `WOODS_MAP_ID_OPTIONS = { escapeHtmlEntities: true }`, `fromWoodsMapNeighbourhood()`, `fromWoodsPublishedGraph()`, `fromWoodsExport()`, `createWoodsMapDataProvider()`, `WoodsMapSnapshotExpiredError`, `woodsMapUnitUrl()` (`src/core/adapters/woods-map.ts:17-610`).
+- Woods/WoodsMap parity & ingestion: `WOODS_MAP_ID_OPTIONS = { escapeHtmlEntities: true }`, `fromWoodsMapNeighbourhood()`, `fromWoodsPublishedGraph()`, `fromWoodsExport()`, `createWoodsMapDataProvider()` (with HTTP 409/410 `WoodsMapSnapshotExpiredError` on both `/graph/neighbourhood` and `/search/palette`), `woodsMapUnitUrl()` (RFC 3986 path globbing parity keeping `::`, `/`, `@` unescaped) (`src/core/adapters/woods-map.ts:17-875`).
 - Presets: 44-kind `RAILS_WOODS_PRESET`, `C4_PRESET` (with `domain` = `Module Group`), `resolveKindStyle()` (`src/core/presets.ts:3-105`).
-- Validation: `validateGraph()`, `validateDiff()`, `validateSlice()`, `validateLayout()` (`src/core/validate.ts:22-390`).
+- Validation: `validateGraph()` (with recursive prototype-pollution key rejection), `validateDiff()`, `validateSlice()`, `validateLayout()` (`src/core/validate.ts:22-407`).
 
 ## Connected to
 

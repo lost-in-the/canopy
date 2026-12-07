@@ -17,7 +17,10 @@ import {
   draftDeleteOp,
   draftMoveNode,
   draftRedo,
+  draftRemoveEdge,
+  draftRemoveNode,
   draftReset,
+  draftRewireEdge,
   draftSetMeta,
   draftToDiff,
   draftUndo,
@@ -626,7 +629,7 @@ describe('Ruby 4.0 + ActiveSupport WoodsMap::GraphElements parity & live integra
     const slice = await provider.loadNeighborhood({ generation: '7', nodeId: stationId });
     expect(slice.generation).toBe('7');
     expect(slice.focusNodeId).toBe(stationId);
-    expect(woodsMapUnitUrl('/woods_map', 'model', 'Telemetry::Reading')).toBe('/woods_map/units/model/Telemetry%3A%3AReading');
+    expect(woodsMapUnitUrl('/woods_map', 'model', 'Telemetry::Reading')).toBe('/woods_map/units/model/Telemetry::Reading');
 
     // Simulate a publish advancing generation 7 -> 8 between clicks
     serverGen = 8;
@@ -996,5 +999,287 @@ describe('Deterministic zero-overlap edge-label placement', () => {
     expect(scorecard.nodesAdded).toBe(1);
     expect(scorecard.reverseBlastBefore).toBe(2); // FlowCoordinator + StationsFlowController
     expect(scorecard.reverseBlastAfter).toBe(0);  // Async queue broke synchronous reverse blast!
+  });
+});
+
+describe('woods-map v0.2 readiness: URL parity, externals budget, snapshot expiry, validation & draft lifecycle', () => {
+  it('woodsMapUnitUrl preserves RFC 3986 path delimiters (::, /, @) while percent-encoding spaces and UTF-8 bytes', () => {
+    expect(woodsMapUnitUrl('/woods', 'controller', 'Admin::UsersController')).toBe(
+      '/woods/units/controller/Admin::UsersController'
+    );
+    expect(woodsMapUnitUrl('/woods/', 'route', 'POST /orders/:id')).toBe(
+      '/woods/units/route/POST%20/orders/:id'
+    );
+    expect(woodsMapUnitUrl('', 'package', '@scope/pkg')).toBe(
+      '/units/package/@scope/pkg'
+    );
+    expect(woodsMapUnitUrl('/woods', 'service', 'Café::Módulo')).toBe(
+      '/woods/units/service/Caf%C3%A9::M%C3%B3dulo'
+    );
+    expect(woodsMapUnitUrl('/woods', 'route', 'Order#create?x=1')).toBe(
+      '/woods/units/route/Order%23create%3Fx=1'
+    );
+  });
+
+  it('sliceContainer hides external ghost cards by default, stamps externalCount badges, and preserves diff-touched externals', () => {
+    const graph = fromWoodsExport({
+      generation: 'g_ext',
+      units: [
+        { identifier: 'InvoiceService', type: 'service', domain_cluster: 'Billing' },
+        { identifier: 'Invoice', type: 'model', domain_cluster: 'Billing' },
+        { identifier: 'Customer', type: 'model', domain_cluster: 'Accounts' },
+        { identifier: 'LedgerEntry', type: 'model', domain_cluster: 'Accounting' }
+      ],
+      edges: [
+        { from: 'InvoiceService', from_type: 'service', to: 'Invoice', to_type: 'model', via: 'call' },
+        { from: 'InvoiceService', from_type: 'service', to: 'Customer', to_type: 'model', via: 'reference' },
+        { from: 'Invoice', from_type: 'model', to: 'LedgerEntry', to_type: 'model', via: 'association' }
+      ]
+    });
+
+    const idx = new GraphIndex(graph);
+    const cleanSlice = idx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Billing', showExternals: false });
+    expect(cleanSlice.nodes.filter((n) => n.kind === 'external')).toHaveLength(0);
+    expect(cleanSlice.hiddenExternalsCount).toBe(2);
+    const invSvc = cleanSlice.nodes.find((n) => n.identifier === 'InvoiceService')!;
+    expect(invSvc.facets?.externalCount).toBe(1);
+
+    const extSlice = idx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Billing', showExternals: true });
+    expect(extSlice.nodes.filter((n) => n.kind === 'external')).toHaveLength(2);
+    expect(extSlice.hiddenExternalsCount).toBe(0);
+
+    // Diff-touched external edge should still surface its external ghost even when showExternals=false
+    const svcId = canopyNodeId('InvoiceService', 'service');
+    const custId = canopyNodeId('Customer', 'model');
+    const diff: ArchDiffV1 = {
+      schemaVersion: 'arch.diff.v1',
+      baseGeneration: 'g_ext',
+      title: 'Decouple Customer',
+      author: { type: 'human', name: 'dev' },
+      operations: [
+        {
+          opId: 'rm1',
+          op: 'remove_edge',
+          edgeId: canopyEdgeId(['InvoiceService', 'service'], 'reference', ['Customer', 'model'])
+        }
+      ]
+    };
+    const applied = applyDiff(graph, diff);
+    const diffIdx = new GraphIndex(applied.graph);
+    const diffSlice = diffIdx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Billing', showExternals: false });
+    expect(diffSlice.nodes.some((n) => n.kind === 'external' && n.label === 'Accounts')).toBe(true);
+    expect(diffSlice.edges.some((e) => e.source === svcId && e.status === 'removed')).toBe(true);
+    expect(custId).toBeTruthy();
+  });
+
+  it('WoodsMapDataProvider throws WoodsMapSnapshotExpiredError on HTTP 409/410 responses', async () => {
+    const provider410 = createWoodsMapDataProvider({
+      baseUrl: '/woods',
+      fetchImpl: (async () => new Response('gone', { status: 410 })) as unknown as typeof fetch
+    });
+    const orderId = provider410.registerIdentity('Order', 'model');
+    await expect(provider410.loadNeighborhood({ generation: '1', nodeId: orderId })).rejects.toBeInstanceOf(
+      WoodsMapSnapshotExpiredError
+    );
+
+    const provider409 = createWoodsMapDataProvider({
+      baseUrl: '/woods',
+      fetchImpl: (async () => new Response('conflict', { status: 409 })) as unknown as typeof fetch
+    });
+    await expect(provider409.search({ generation: '1', query: 'User' })).rejects.toBeInstanceOf(
+      WoodsMapSnapshotExpiredError
+    );
+  });
+
+  it('DiffDraft supports remove_edge, rewire_edge, remove_node and verifyDiff reports satisfied vs missing ops', () => {
+    const base = fromWoodsExport({
+      generation: 'g_v1',
+      units: [
+        { identifier: 'OrderController', type: 'controller', domain_cluster: 'Orders' },
+        { identifier: 'OrderMailer', type: 'service', domain_cluster: 'Orders' },
+        { identifier: 'LegacyNotifier', type: 'service', domain_cluster: 'Orders' }
+      ],
+      edges: [
+        { from: 'OrderController', from_type: 'controller', to: 'OrderMailer', to_type: 'service', via: 'call' },
+        { from: 'OrderController', from_type: 'controller', to: 'LegacyNotifier', to_type: 'service', via: 'call' }
+      ]
+    });
+
+    const mailerEdgeId = canopyEdgeId(['OrderController', 'controller'], 'call', ['OrderMailer', 'service']);
+    const legacyId = canopyNodeId('LegacyNotifier', 'service');
+    const legacyEdgeId = canopyEdgeId(['OrderController', 'controller'], 'call', ['LegacyNotifier', 'service']);
+
+    let draft = createDiffDraft(base, null);
+    draft = draftRewireEdge(draft, {
+      edgeId: mailerEdgeId,
+      expect: { source: canopyNodeId('OrderController', 'controller'), target: canopyNodeId('OrderMailer', 'service') },
+      newVia: 'enqueue',
+      newAsync: true,
+      rationale: 'Async mail delivery'
+    }).draft;
+    draft = draftRemoveEdge(draft, { edgeId: legacyEdgeId, rationale: 'Drop legacy call' }).draft;
+    draft = draftRemoveNode(draft, { nodeId: legacyId, cascade: 'edges', rationale: 'Retire legacy notifier' }).draft;
+
+    const diff = draftToDiff(draft);
+    expect(validateDiff(diff).valid).toBe(true);
+    expect(diff.operations).toHaveLength(3);
+
+    // Against unchanged base, none of the 3 operations are realized yet
+    const beforeReport = verifyDiff(base, diff, base);
+    expect(beforeReport.summary.realized).toBe(0);
+    expect(beforeReport.summary.unrealized).toBe(3);
+
+    // Against an updated graph matching the proposal, all 3 operations are realized
+    const target = fromWoodsExport({
+      generation: 'g_v2',
+      units: [
+        { identifier: 'OrderController', type: 'controller', domain_cluster: 'Orders' },
+        { identifier: 'OrderMailer', type: 'service', domain_cluster: 'Orders' }
+      ],
+      edges: [
+        { from: 'OrderController', from_type: 'controller', to: 'OrderMailer', to_type: 'service', via: 'enqueue', async: true }
+      ]
+    });
+    const afterReport = verifyDiff(base, diff, target);
+    expect(afterReport.summary.realized).toBe(3);
+    expect(afterReport.summary.unrealized).toBe(0);
+  });
+
+  it('rejects prototype-pollution keys in node metadata & diff patches', () => {
+    const poisoned = JSON.parse(
+      '{"schemaVersion":"arch.graph.v1","generation":"g1","preset":"rails-woods","nodes":[{"id":"n_1","identifier":"A","type":"model","metrics":{"__proto__":{"polluted":true}}}],"edges":[]}'
+    );
+    const res = validateGraph(poisoned);
+    expect(res.valid).toBe(false);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('evaluateFlow skips spans outside active scenario and layoutStateMachine handles unknown transitions', () => {
+    const graph = fromWoodsExport({
+      generation: 'g_flow',
+      units: [
+        { identifier: 'CheckoutController', type: 'controller', domain_cluster: 'Checkout' },
+        { identifier: 'PaymentService', type: 'service', domain_cluster: 'Checkout' },
+        { identifier: 'FraudJob', type: 'job', domain_cluster: 'Checkout' }
+      ],
+      edges: []
+    });
+    const cId = canopyNodeId('CheckoutController', 'controller');
+    const pId = canopyNodeId('PaymentService', 'service');
+    const fId = canopyNodeId('FraudJob', 'job');
+
+    const flow: ArchFlow = {
+      id: 'checkout',
+      title: 'Checkout Flow',
+      kind: 'scenario',
+      scenarios: [
+        { id: 'happy', label: 'Happy Path', conditions: { flagged: false } },
+        { id: 'flagged', label: 'Flagged for Fraud', conditions: { flagged: true } }
+      ],
+      spans: [
+        { id: 's1', parentId: null, order: 1, from: cId, to: pId, kind: 'call', label: 'charge', evidence: 'static' },
+        {
+          id: 's2',
+          parentId: 's1',
+          order: 2,
+          from: pId,
+          to: fId,
+          kind: 'enqueue',
+          label: 'audit',
+          condition: 'risk > 0.8',
+          scenarioIds: ['flagged'],
+          evidence: 'static'
+        }
+      ]
+    };
+
+    const happyEval = evaluateFlow(flow, 'happy');
+    expect(happyEval.skippedSpanIds.has('s2')).toBe(true);
+    expect(happyEval.skippedSpanIds.has('s1')).toBe(false);
+
+    const flaggedEval = evaluateFlow(flow, 'flagged');
+    expect(flaggedEval.skippedSpanIds.size).toBe(0);
+
+    const lanes = layoutFlowLanes(flaggedEval, graph);
+    expect(lanes.lanes.length).toBeGreaterThanOrEqual(2);
+    expect(lanes.edges).toHaveLength(2);
+
+    const seq = layoutFlowSequence(happyEval, graph);
+    expect(seq.messages.find((m) => m.label === 'audit')?.skipped).toBe(true);
+
+    const sm: ArchStateMachine = {
+      id: 'order_status',
+      ownerId: pId,
+      field: 'status',
+      initial: 'pending',
+      values: ['pending', 'paid', 'refunded'],
+      transitionsKnown: false,
+      transitions: []
+    };
+    const stLayout = layoutStateMachine(sm, graph);
+    expect(stLayout.transitionsKnown).toBe(false);
+    expect(stLayout.states).toHaveLength(3);
+    expect(stLayout.states.find((s) => s.label === 'pending')?.isInitial).toBe(true);
+  });
+
+  it('rejects malformed graphs, diffs, and slices cleanly in validators', () => {
+    expect(validateGraph({ schemaVersion: 'wrong' }).valid).toBe(false);
+    expect(validateDiff({ schemaVersion: 'arch.diff.v1', operations: 'nope' }).valid).toBe(false);
+    expect(validateSlice({ schemaVersion: 'arch.slice.v1', viewKind: 'bogus' }).valid).toBe(false);
+  });
+
+  it('fromWoodsMap* overlay adapters normalize blast, flow, and timeline payloads safely', () => {
+    const blast = fromWoodsMapBlastOverlay({
+      focus: [['Order', 'model']],
+      affected: [
+        { identifier: 'InvoiceService', type: 'service', distance: 1 },
+        { identifier: 'BillingJob', type: 'job', distance: 2 }
+      ],
+      risk: [['InvoiceService', 'service']],
+      changed: [['Order', 'model']]
+    });
+    expect(blast.focus).toEqual([['Order', 'model']]);
+    expect(blast.affected).toHaveLength(2);
+    expect(blast.riskIds).toEqual([['InvoiceService', 'service']]);
+
+    const flowOv = fromWoodsMapFlowOverlay({
+      entry_point: 'OrdersController#create',
+      route: 'POST /orders',
+      steps: [
+        { position: 1, identifier: 'OrdersController', type: 'controller' },
+        { position: 2, identifier: 'Order', type: 'model', from: ['OrdersController', 'controller'], to: ['Order', 'model'] }
+      ]
+    });
+    expect(flowOv.route).toBe('POST /orders');
+    expect(flowOv.steps).toHaveLength(2);
+    expect(flowOv.steps[0]?.position).toBe(1);
+
+    const commits = fromWoodsMapTimelineOverlay([
+      { sha: 'abc1234', date: '2026-12-01', message: 'Init', units: [['Order', 'model']] }
+    ]);
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.sha).toBe('abc1234');
+  });
+
+  it('toMarkdown includes diff rationale and verification summary when supplied', () => {
+    const base = fromWoodsExport({
+      generation: 'g_md1',
+      units: [{ identifier: 'Order', type: 'model', domain_cluster: 'Orders' }],
+      edges: []
+    });
+    const draft = draftAddNode(createDiffDraft(base, null), {
+      identifier: 'OrderAuditJob',
+      type: 'job',
+      memberships: { domainCluster: 'Orders' },
+      rationale: 'Async audit trail'
+    }).draft;
+    const diff = draftToDiff(draft);
+    const applied = applyDiff(base, diff);
+    const verify = verifyDiff(base, diff, base);
+    const slice = new GraphIndex(applied.graph).sliceContainer({ groupingMode: 'domainCluster', containerName: 'Orders' });
+    const md = toMarkdown(slice, { diff, verify });
+    expect(md).toContain('OrderAuditJob');
+    expect(md).toContain('Async audit trail');
+    expect(md).toContain('unrealized');
   });
 });

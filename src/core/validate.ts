@@ -15,6 +15,27 @@ const VALID_VIEW_KINDS = new Set<SliceViewKind>([
   'overview', 'container', 'neighborhood', 'path', 'flow', 'sequence', 'state'
 ]);
 
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function findForbiddenKeyPath(v: unknown, path: string, seen = new Set<unknown>()): string | null {
+  if (typeof v !== 'object' || v === null) return null;
+  if (seen.has(v)) return null;
+  seen.add(v);
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) {
+      const hit = findForbiddenKeyPath(v[i], `${path}[${i}]`, seen);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  for (const key of Object.keys(v as Record<string, unknown>)) {
+    if (FORBIDDEN_KEYS.has(key)) return `${path}.${key}`;
+    const hit = findForbiddenKeyPath((v as Record<string, unknown>)[key], `${path}.${key}`, seen);
+    if (hit) return hit;
+  }
+  return null;
+}
+
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -22,6 +43,11 @@ function isObject(v: unknown): v is Record<string, unknown> {
 export function validateGraph(input: unknown): ValidationResult {
   const issues: ValidationIssue[] = [];
   if (!isObject(input)) return { valid: false, issues: [{ path: '$', message: 'Graph must be an object' }] };
+  const badKey = findForbiddenKeyPath(input, '$');
+  if (badKey) {
+    issues.push({ path: badKey, message: 'Forbidden prototype-pollution key' });
+    return { valid: false, issues };
+  }
 
   if (input.schemaVersion !== 'arch.graph.v1') {
     issues.push({ path: '$.schemaVersion', message: 'Expected "arch.graph.v1"' });
