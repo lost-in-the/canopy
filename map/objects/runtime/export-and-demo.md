@@ -19,9 +19,10 @@ Exported SVGs are opened outside `<canopy-map>`'s Shadow DOM CSS, so `buildStand
 
 ## Shape
 
-- Standalone SVG & PNG: `buildStandaloneSvg()` strips `.edge-path-hit`, `.edge-lbl-g.suppressed`, and hidden compact-LOD labels, resolves palette colors (`current` or `print-light`), styles `.edge-halo` and `.bus-junction`, and sanitizes illegal XML control chars (`src/component/svg-export.ts:112-261`); `renderSvgToPngDataUrl()` caps rasterized canvas at `4096px` (`src/component/svg-export.ts:266-296`).
-- Text PR exporters: `toMermaid()`, `toMermaidSequence()`, `toMermaidState()`, `toMarkdown()` enforce the `65536`-byte GitHub Mermaid budget and sanitize Markdown/Mermaid control syntax (`src/core/exporters.ts:5-290`).
-- Live demo server: `scripts/demo-server.mjs` serves `demo/` (including the bundled `demo/fixtures/thicket-rails8.graph.json` Rails 8 + Woods graph) + `dist/` with strict `WoodsMap::ContentSecurityPolicy` + `require-trusted-types-for 'script'` and `Cache-Control: no-store` on `:4173`.
+- Standalone SVG & PNG: `buildStandaloneSvg()` strips `.edge-path-hit`, `.edge-lbl-g.suppressed`, and hidden compact-LOD labels, resolves palette colors (`current` or `print-light` via `src/core/svg-palette.ts`), styles `.lifeline`, `.tx-box`, `.tx-label`, `.t-lane-sub`, `.edge-halo`, and `.bus-junction`, and sanitizes illegal XML control chars (`src/component/svg-export.ts`); `renderSvgToPngDataUrl()` caps rasterized canvas at `4096px`.
+- Headless Node SVG & Zero-JS Static HTML: `src/render/render-svg.ts`, `src/render/render-html.ts`, `src/node/layout-node.ts`, and `src/node/export.ts` (bundled exclusively into `dist/canopy-node.esm.js`, never browser bundles) render deterministic Node `elkjs` SVGs with namespaced `<defs>` IDs and `:target`-routed zero-JS `file://` & strict-CSP HTML docs.
+- Text PR exporters: `toMermaid()`, `toMermaidSequence()` (hierarchical DFS pre-order + `rect`/`alt`/`opt` + semicolon-safe `escapeMermaidSequenceText()`), `toMermaidState()`, `toMarkdown()` enforce the `65536`-byte GitHub Mermaid budget and sanitize Markdown/Mermaid control syntax (`src/core/exporters.ts`).
+- Live demo & standalone workspace servers: `scripts/demo-server.mjs` serves `demo/` + `dist/`, while `src/node/server.ts` + `src/portal/` (`canopy serve` & `Dockerfile`) serve read-only multi-map workspaces with strict `WoodsMap::ContentSecurityPolicy` + `require-trusted-types-for 'script'`, `/healthz`, `CANOPY_BASE_PATH`, and stat-inode SSE live reload.
 
 ## Connected to
 
@@ -44,4 +45,4 @@ Exported SVGs are opened outside `<canopy-map>`'s Shadow DOM CSS, so `buildStand
 
 ## See
 
-- Source: [src/component/svg-export.ts](../../../src/component/svg-export.ts), [src/core/exporters.ts](../../../src/core/exporters.ts), [scripts/demo-server.mjs](../../../scripts/demo-server.mjs)
+- Source: [src/component/svg-export.ts](../../../src/component/svg-export.ts), [src/core/exporters.ts](../../../src/core/exporters.ts), [src/render/render-svg.ts](../../../src/render/render-svg.ts), [src/render/render-html.ts](../../../src/render/render-html.ts), [src/node/server.ts](../../../src/node/server.ts), [src/node/export.ts](../../../src/node/export.ts), [scripts/canopy-cli.mjs](../../../scripts/canopy-cli.mjs), [scripts/demo-server.mjs](../../../scripts/demo-server.mjs)

@@ -1,6 +1,7 @@
 import http from 'node:http';
-import { existsSync, readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright-core';
 
@@ -569,6 +570,250 @@ try {
   const onlyWorkerViolations = blockedRes.result.cspViolations.every((v) => v.directive.startsWith('worker-src'));
   console.log('   Only worker-src violations:', onlyWorkerViolations);
 
+  console.log('\n3) Workspace Portal (CANOPY_BASE_PATH + flat small map + multi-flow/sequence scenario + lifelines SVG export)');
+  const { startWorkspaceServer } = await import(resolve(distDir, 'canopy-node.esm.js'));
+  const wsDir = mkdtempSync(join(tmpdir(), 'canopy-e2e-ws-'));
+  writeFileSync(
+    join(wsDir, 'checkout.canopy.json'),
+    JSON.stringify({
+      $schema: 'canopy.author.v1',
+      title: 'Checkout Workspace E2E',
+      description: 'Standalone checkout flow.',
+      preset: 'c4',
+      annotations: [{ title: 'Core API', target: 'api', kind: 'decision', body: 'Handles checkout.' }],
+      nodes: [
+        { key: 'web', label: 'Web UI', kind: 'client', group: 'Edge & API' },
+        { key: 'api', label: 'Checkout API', kind: 'service', group: 'Checkout' },
+        { key: 'db', label: 'Orders DB', kind: 'database', group: 'Checkout' },
+        { key: 'ext', label: 'Stripe API', kind: 'external' }
+      ],
+      edges: [
+        { from: 'web', to: 'api', via: 'HTTPS' },
+        { from: 'api', to: 'db', via: 'SQL' },
+        { from: 'api', to: 'ext', via: 'charge' }
+      ],
+      flows: [
+        {
+          id: 'flow-a',
+          title: 'Flow A Checkout',
+          scenarios: [
+            { id: 'happy', label: 'Happy Path', conditions: { retry: false } },
+            { id: 'retry', label: 'With External', conditions: { retry: true } }
+          ],
+          spans: [
+            { id: 's1', parentId: null, order: 1, from: 'web', to: 'api', kind: 'call', label: 'POST /orders', evidence: 'declared' },
+            { id: 's2', parentId: 's1', order: 1, boundary: 'transaction', from: 'api', to: 'db', kind: 'call', label: 'INSERT order', evidence: 'declared', attributes: { txState: 'open' } },
+            { id: 's3', parentId: 's1', order: 2, fragment: 'opt', condition: 'retry', from: 'api', to: 'ext', kind: 'external', label: 'Charge card', evidence: 'declared' }
+          ]
+        },
+        {
+          id: 'flow-b',
+          title: 'Flow B Refund',
+          steps: [{ from: 'web', to: 'api', label: 'POST /refund' }]
+        }
+      ]
+    }),
+    'utf8'
+  );
+  writeFileSync(
+    join(wsDir, 'checkout-cache.canopy.diff.json'),
+    JSON.stringify({
+      $schema: 'canopy.diff.author.v1',
+      target: 'checkout.canopy.json',
+      title: 'Add Redis Cache',
+      operations: [
+        { op: 'add_node', key: 'redis', label: 'Redis', kind: 'cache', group: 'Checkout' },
+        { op: 'add_edge', from: 'api', to: 'redis', via: 'GET' }
+      ]
+    }),
+    'utf8'
+  );
+
+  const wsHandle = await startWorkspaceServer({
+    dataDir: wsDir,
+    distDir,
+    host: '127.0.0.1',
+    port: 0,
+    basePath: '/canopy',
+    pollMs: 5000
+  });
+  let portalCheck = null;
+  const portalCspViolations = [];
+  const portalConsoleErrors = [];
+  try {
+    const pCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const pPage = await pCtx.newPage();
+    pPage.on('console', (msg) => { if (msg.type() === 'error') portalConsoleErrors.push(msg.text()); });
+    pPage.on('pageerror', (err) => portalConsoleErrors.push(err.message));
+    await pPage.exposeFunction('__recordPortalCsp', (v) => portalCspViolations.push(v));
+    await pPage.addInitScript(() => {
+      document.addEventListener('securitypolicyviolation', (ev) => {
+        window.__recordPortalCsp({ directive: ev.violatedDirective, blocked: ev.blockedURI });
+      });
+    });
+    await pPage.goto(`${wsHandle.url}#doc=checkout`, { waitUntil: 'domcontentloaded' });
+    await pPage.waitForFunction(() => {
+      const m = document.getElementById('canopy');
+      return m?.shadowRoot?.querySelectorAll('.node-g').length === 4;
+    }, { timeout: 15000 });
+
+    portalCheck = await pPage.evaluate(async () => {
+      const m = document.getElementById('canopy');
+      const initialEngine = m.lastLayout?.engine;
+      const initialViewKind = m.activeSlice?.viewKind;
+      const initialCards = m.shadowRoot.querySelectorAll('.node-g').length;
+
+      // Test annotation focus -> selectNode
+      const annBtn = document.querySelector('.ann-jump');
+      annBtn?.click();
+      await new Promise((r) => setTimeout(r, 120));
+      const hasSelected = m.shadowRoot.querySelectorAll('.node-g.selected').length === 1;
+
+      // Switch to Sequence view -> check Flow switcher + Scenario filter bar + TX box + lifelines in exported SVG
+      await m.setView('sequence');
+      await new Promise((r) => setTimeout(r, 120));
+      const flowButtons = m.shadowRoot.querySelectorAll('[data-flow-index]').length;
+      const scenarioButtons = m.shadowRoot.querySelectorAll('[data-scenario-id]').length;
+      const txBoxesAll = m.shadowRoot.querySelectorAll('.tx-box').length;
+      const actorsAll = m.shadowRoot.querySelectorAll('.lifeline').length;
+
+      // Filter to Happy Path scenario -> should prune Stripe actor from 4 -> 3
+      m.setActiveScenario('happy');
+      await new Promise((r) => setTimeout(r, 80));
+      const actorsHappy = m.shadowRoot.querySelectorAll('.lifeline').length;
+
+      // Export standalone Sequence SVG -> MUST include styled .lifeline stroke & .tx-box!
+      const seqSvg = m.exportSvg('current');
+      const seqSvgHasLifelineStroke = /class="lifeline"[^>]*stroke="|stroke="[^"]*"[^>]*class="lifeline"/.test(seqSvg);
+      const seqSvgHasTxBox = /class="tx-box"[^>]*stroke="|stroke="[^"]*"[^>]*class="tx-box"/.test(seqSvg);
+
+      // Switch to Flow B via setActiveFlow
+      m.setActiveFlow(1);
+      await new Promise((r) => setTimeout(r, 80));
+      const switchedTitle = m.shadowRoot.querySelector('.crumb')?.textContent ?? '';
+
+      return {
+        initialEngine,
+        initialViewKind,
+        initialCards,
+        hasSelected,
+        flowButtons,
+        scenarioButtons,
+        txBoxesAll,
+        actorsAll,
+        actorsHappy,
+        seqSvgHasLifelineStroke,
+        seqSvgHasTxBox,
+        switchedToFlowB: switchedTitle.includes('Flow B Refund')
+      };
+    });
+    await pCtx.close();
+  } finally {
+    await wsHandle.close();
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+  console.log('   Portal CSP + TT violations:', portalCspViolations.length);
+  console.log('   Portal console errors:', portalConsoleErrors.length, portalConsoleErrors);
+  console.log('   Portal check:', JSON.stringify(portalCheck));
+
+  console.log('\n4) Zero-JS Static HTML Docs (file:// drill-in + strict script-src/style-src CSP folder check)');
+  const { exportGraphToHtmlString, exportWorkspaceToHtmlDir, compileAuthoringDoc } = await import(resolve(distDir, 'canopy-node.esm.js'));
+  const staticTmp = mkdtempSync(join(tmpdir(), 'canopy-e2e-static-'));
+  const staticWs = join(staticTmp, 'ws');
+  const staticSite = join(staticTmp, 'site');
+  const singleFilePath = join(staticTmp, 'checkout.html');
+  mkdirSync(staticWs, { recursive: true });
+  const staticSample = {
+    $schema: 'canopy.author.v1',
+    title: 'Static Doc E2E',
+    preset: 'c4',
+    groups: { edge: 'Edge API', core: 'Core Domain' },
+    nodes: [
+      { key: 'web', label: 'Web', kind: 'client', group: 'edge' },
+      { key: 'api', label: 'API', kind: 'service', group: 'core' },
+      { key: 'db', label: 'DB', kind: 'database', group: 'core' }
+    ],
+    edges: [
+      { from: 'web', to: 'api', via: 'HTTPS' },
+      { from: 'api', to: 'db', via: 'SQL' }
+    ],
+    flows: [{ id: 'f1', title: 'Main Flow', steps: [{ from: 'web', to: 'api', label: 'req' }, { from: 'api', to: 'db', label: 'sql', boundary: 'transaction' }] }]
+  };
+  writeFileSync(join(staticWs, 'checkout.canopy.json'), JSON.stringify(staticSample), 'utf8');
+  const compiledStatic = compileAuthoringDoc(staticSample).graph;
+  writeFileSync(singleFilePath, await exportGraphToHtmlString(compiledStatic, { theme: 'dark', svgTheme: 'dark' }), 'utf8');
+  await exportWorkspaceToHtmlDir(staticWs, staticSite, { theme: 'dark', svgTheme: 'dark' });
+
+  let staticFileCheck = null;
+  const staticFileErrors = [];
+  const staticCspViolations = [];
+  const staticHttpErrors = [];
+  const staticServer = http.createServer((req, res) => {
+    const p = new URL(req.url || '/', 'http://localhost').pathname;
+    if (p === '/favicon.ico') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+    const rel = p === '/' ? 'index.html' : p.slice(1);
+    const full = resolve(staticSite, rel);
+    if (!full.startsWith(staticSite) || !existsSync(full)) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    const ext = full.endsWith('.css') ? 'text/css; charset=utf-8' : 'text/html; charset=utf-8';
+    res.writeHead(200, {
+      'Content-Type': ext,
+      'Content-Security-Policy': "default-src 'none'; style-src 'self'; img-src 'self' data:"
+    });
+    res.end(readFileSync(full));
+  });
+  await new Promise((r) => staticServer.listen(0, '127.0.0.1', r));
+  const staticPort = staticServer.address().port;
+
+  try {
+    // 4a. Direct file:// check (drill-in from Grouped Overview SVG card -> Container panel!)
+    const fCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const fPage = await fCtx.newPage();
+    fPage.on('console', (msg) => { if (msg.type() === 'error') staticFileErrors.push(msg.text()); });
+    fPage.on('pageerror', (err) => staticFileErrors.push(err.message));
+    await fPage.goto(`file://${singleFilePath}`, { waitUntil: 'load' });
+    const defaultVisible = await fPage.evaluate(() => getComputedStyle(document.getElementById('overview')).display !== 'none');
+    await fPage.click('a.nav-link[href="#grouped-overview"]');
+    const groupedVisible = await fPage.evaluate(() => getComputedStyle(document.getElementById('grouped-overview')).display !== 'none');
+    await fPage.click('#grouped-overview a.canopy-card-link[href="#container-core-domain"]');
+    const containerVisible = await fPage.evaluate(() => {
+      const sec = document.getElementById('container-core-domain');
+      const markerCount = sec?.querySelectorAll('marker').length ?? 0;
+      return getComputedStyle(sec).display !== 'none' && markerCount >= 5;
+    });
+    await fCtx.close();
+
+    // 4b. Folder mode under hostile script-src none / style-src self CSP
+    const hCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    const hPage = await hCtx.newPage();
+    hPage.on('console', (msg) => { if (msg.type() === 'error') staticHttpErrors.push(msg.text()); });
+    hPage.on('pageerror', (err) => staticHttpErrors.push(err.message));
+    await hPage.exposeFunction('__recordStaticCsp', (v) => staticCspViolations.push(v));
+    await hPage.addInitScript(() => {
+      document.addEventListener('securitypolicyviolation', (ev) => {
+        window.__recordStaticCsp({ directive: ev.violatedDirective, blocked: ev.blockedURI });
+      });
+    });
+    await hPage.goto(`http://127.0.0.1:${staticPort}/maps/checkout.html`, { waitUntil: 'load' });
+    const strictFolderStyled = await hPage.evaluate(() => getComputedStyle(document.getElementById('overview')).display !== 'none');
+    await hCtx.close();
+
+    staticFileCheck = { defaultVisible, groupedVisible, containerVisible, strictFolderStyled };
+  } finally {
+    await new Promise((r) => staticServer.close(r));
+    rmSync(staticTmp, { recursive: true, force: true });
+  }
+  console.log('   Static file:// errors:', staticFileErrors.length);
+  console.log('   Static strict-CSP violations:', staticCspViolations.length, 'HTTP errors:', staticHttpErrors.length);
+  console.log('   Static HTML check:', JSON.stringify(staticFileCheck));
+
   const ok =
     strictTT.result.cspViolations.length === 0 &&
     strictTT.consoleErrors.length === 0 &&
@@ -613,7 +858,28 @@ try {
     strictTT.overlayCheck.dsmRowCount >= 10 &&
     strictTT.overlayCheck.dsmHasHeaders &&
     blockedRes.result.overview.engine === 'grid-fallback' &&
-    onlyWorkerViolations;
+    onlyWorkerViolations &&
+    portalCspViolations.length === 0 &&
+    portalConsoleErrors.length === 0 &&
+    portalCheck?.initialEngine === 'elk-worker' &&
+    portalCheck?.initialViewKind === 'full' &&
+    portalCheck?.initialCards === 4 &&
+    portalCheck?.hasSelected &&
+    portalCheck?.flowButtons === 2 &&
+    portalCheck?.scenarioButtons === 3 &&
+    portalCheck?.txBoxesAll === 1 &&
+    portalCheck?.actorsAll === 4 &&
+    portalCheck?.actorsHappy === 3 &&
+    portalCheck?.seqSvgHasLifelineStroke &&
+    portalCheck?.seqSvgHasTxBox &&
+    portalCheck?.switchedToFlowB &&
+    staticFileErrors.length === 0 &&
+    staticCspViolations.length === 0 &&
+    staticHttpErrors.length === 0 &&
+    staticFileCheck?.defaultVisible &&
+    staticFileCheck?.groupedVisible &&
+    staticFileCheck?.containerVisible &&
+    staticFileCheck?.strictFolderStyled;
 
   if (!ok) {
     console.error(`\nv${pkg.version} E2E & TRUSTED TYPES ACCEPTANCE FAILED!`);

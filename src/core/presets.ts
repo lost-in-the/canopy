@@ -57,13 +57,25 @@ export const C4_PRESET: PresetDefinition = {
   label: 'C4 Architecture',
   defaultKind: 'component',
   kinds: {
-    person: { id: 'person', label: 'Person', glyph: 'controller', accentToken: '--c-link' },
+    person: { id: 'person', label: 'Person', glyph: 'person', accentToken: '--c-link' },
+    client: { id: 'client', label: 'Client', glyph: 'controller', accentToken: '--c-link' },
+    gateway: { id: 'gateway', label: 'Gateway', glyph: 'controller', accentToken: '--c-link' },
+    api: { id: 'api', label: 'API', glyph: 'controller', accentToken: '--c-link' },
     domain: { id: 'domain', label: 'Module Group', glyph: 'domain', accentToken: '--c-select' },
     system: { id: 'system', label: 'System', glyph: 'domain', accentToken: '--c-select' },
+    config: { id: 'config', label: 'Config', glyph: 'domain', accentToken: '--c-mut' },
     container: { id: 'container', label: 'Container', glyph: 'service', accentToken: '--c-link' },
     component: { id: 'component', label: 'Component', glyph: 'service', accentToken: '--c-select' },
+    service: { id: 'service', label: 'Service', glyph: 'service', accentToken: '--c-select' },
+    worker: { id: 'worker', label: 'Worker', glyph: 'job', accentToken: '--c-hot' },
+    cron: { id: 'cron', label: 'Cron', glyph: 'job', accentToken: '--c-hot' },
     datastore: { id: 'datastore', label: 'Datastore', glyph: 'model', accentToken: '--c-fresh' },
+    database: { id: 'database', label: 'Database', glyph: 'model', accentToken: '--c-fresh' },
+    storage: { id: 'storage', label: 'Storage', glyph: 'model', accentToken: '--c-fresh' },
+    cache: { id: 'cache', label: 'Cache', glyph: 'queue', accentToken: '--c-mut' },
     queue: { id: 'queue', label: 'Queue', glyph: 'queue', accentToken: '--c-mod' },
+    topic: { id: 'topic', label: 'Topic', glyph: 'queue', accentToken: '--c-mod' },
+    event: { id: 'event', label: 'Event', glyph: 'queue', accentToken: '--c-mod' },
     external: { id: 'external', label: 'External', glyph: 'external', accentToken: '--c-mut', dashed: true },
     proposed: { id: 'proposed', label: 'Proposed', glyph: 'proposed', accentToken: '--c-fresh', dashed: true },
     tail: { id: 'tail', label: 'Folded', glyph: 'tail', accentToken: '--c-rule2', dashed: true }
@@ -83,6 +95,16 @@ export function registerPreset(preset: PresetDefinition): void {
 
 export function registerNodeKind(kind: NodeKindStyle): void {
   customKinds.set(kind.id, kind);
+}
+
+export function hasPreset(id: string): boolean {
+  return presetRegistry.has(id);
+}
+
+export function isKnownNodeKind(presetId: string, kindId: string): boolean {
+  if (customKinds.has(kindId)) return true;
+  const preset = presetRegistry.get(presetId);
+  return Boolean(preset && Object.hasOwn(preset.kinds, kindId));
 }
 
 export function getPreset(id: string): PresetDefinition {

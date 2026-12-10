@@ -32,6 +32,14 @@ export interface OverviewOptions {
   includeRemoved?: boolean;
 }
 
+export interface FullSliceOptions {
+  groupingMode?: GroupingMode;
+  maxNodes?: number;
+  maxEdges?: number;
+  includeRemoved?: boolean;
+  diffFocus?: boolean;
+}
+
 export interface ContainerOptions {
   groupingMode?: GroupingMode;
   containerName: string;
@@ -484,6 +492,119 @@ export class GraphIndex {
         reason: omittedBundleCount > 0
           ? `Click any card to drill in · open Matrix & Boundaries for full coupling (showing top ${maxEdges} of ${allBundles.length} cross-group edge bundles)`
           : 'Click any card to drill in · open Matrix & Boundaries for cross-domain coupling'
+      }
+    };
+  }
+
+  /**
+   * Direct-node full architecture slice for small & conceptual maps (`<= 30` nodes by default),
+   * rendering all real nodes and edges immediately without collapsing them into synthetic domain boxes.
+   */
+  sliceFull(opts: FullSliceOptions = {}): ArchSliceV1 {
+    const mode: GroupingMode = opts.groupingMode ?? 'domainCluster';
+    const maxNodes = opts.maxNodes ?? 60;
+    const maxEdges = opts.maxEdges ?? 160;
+    const includeRemoved = opts.includeRemoved ?? true;
+    const diffFocus = opts.diffFocus ?? false;
+
+    const allActive = this.graph.nodes.filter((n) => includeRemoved || n.status !== 'removed');
+    const diffTouched = new Set<string>();
+    for (const e of this.graph.edges) {
+      if (!includeRemoved && e.status === 'removed') continue;
+      if (e.status === 'proposed' || e.status === 'modified' || e.status === 'removed') {
+        diffTouched.add(e.source);
+        diffTouched.add(e.target);
+      }
+    }
+    for (const n of allActive) {
+      if (n.status === 'proposed' || n.status === 'modified' || n.status === 'removed') {
+        diffTouched.add(n.id);
+      }
+    }
+
+    let pool = allActive;
+    if (diffFocus && diffTouched.size > 0) {
+      const keep = new Set<string>(diffTouched);
+      for (const e of this.graph.edges) {
+        if (!includeRemoved && e.status === 'removed') continue;
+        if (diffTouched.has(e.source)) keep.add(e.target);
+        if (diffTouched.has(e.target)) keep.add(e.source);
+      }
+      pool = allActive.filter((n) => keep.has(n.id));
+    }
+
+    const sortedPool = [...pool].sort((a, b) => {
+      const aDiff = diffTouched.has(a.id) ? 0 : 1;
+      const bDiff = diffTouched.has(b.id) ? 0 : 1;
+      if (aDiff !== bDiff) return aDiff - bDiff;
+      return compareCodePoints(this.groupOf(a, mode), this.groupOf(b, mode)) || compareCodePoints(a.id, b.id);
+    });
+
+    const retainedNodes = sortedPool.slice(0, maxNodes);
+    const visibleIds = new Set(retainedNodes.map((n) => n.id));
+
+    const nodes: SliceNode[] = retainedNodes.map((n) => {
+      const grp = n.memberships?.[mode];
+      const badges = [...(n.badges ?? [])];
+      const tableFacet = typeof n.details?.table === 'string' && n.details.table ? n.details.table : undefined;
+      return {
+        id: n.id,
+        label: n.label ?? n.identifier,
+        identifier: grp && grp !== UNASSIGNED_GROUP ? grp : undefined,
+        type: n.type,
+        kind: n.type,
+        synthetic: false,
+        status: n.status ?? 'existing',
+        badges: badges.length > 0 ? badges : undefined,
+        ...(tableFacet ? { facets: { table: tableFacet, foldedCount: 1 } } : {}),
+        hot: Boolean(n.metrics?.hub)
+      };
+    });
+
+    const candidateEdges = this.graph.edges
+      .filter((e) => (includeRemoved || e.status !== 'removed') && visibleIds.has(e.source) && visibleIds.has(e.target))
+      .sort((a, b) => {
+        const aDiff = a.status === 'proposed' || a.status === 'removed' ? 0 : 1;
+        const bDiff = b.status === 'proposed' || b.status === 'removed' ? 0 : 1;
+        return aDiff - bDiff || compareCodePoints(a.id, b.id);
+      });
+
+    const retainedEdges = candidateEdges.slice(0, maxEdges);
+    const edges: SliceEdge[] = retainedEdges.map((e) => ({
+      id: e.id,
+      source: e.source,
+      target: e.target,
+      label: e.label ?? e.via,
+      via: e.via,
+      kind: e.kind,
+      weight: 1,
+      async: Boolean(e.async),
+      synthetic: false,
+      evidence: e.evidence,
+      status: e.status ?? 'existing'
+    }));
+
+    return {
+      schemaVersion: 'arch.slice.v1',
+      generation: this.graph.generation,
+      viewKind: 'full',
+      groupingMode: mode,
+      nodes,
+      edges,
+      unloadedStubs: [],
+      truncation: {
+        truncated: sortedPool.length > retainedNodes.length || candidateEdges.length > retainedEdges.length,
+        totalUnits: allActive.length,
+        totalEdges: candidateEdges.length,
+        visibleNodes: nodes.length,
+        visibleEdges: edges.length,
+        omittedNodes: Math.max(0, allActive.length - nodes.length),
+        omittedEdges: Math.max(0, candidateEdges.length - retainedEdges.length),
+        reason: sortedPool.length > retainedNodes.length
+          ? `Showing ${nodes.length} of ${allActive.length} units · switch to Grouped Overview to browse by container`
+          : candidateEdges.length > retainedEdges.length
+            ? `Showing ${edges.length} of ${candidateEdges.length} edges · switch to Grouped Overview to inspect by container`
+            : undefined
       }
     };
   }

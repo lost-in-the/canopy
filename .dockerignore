@@ -1,0 +1,10 @@
+.git
+node_modules
+dist
+spike
+test
+demo
+docs
+map
+*.log
+.DS_Store

@@ -7,7 +7,7 @@
   "properties": {
     "schemaVersion": { "const": "arch.slice.v1" },
     "generation": { "type": "string", "minLength": 1 },
-    "viewKind": { "enum": ["overview", "container", "neighborhood", "path"] },
+    "viewKind": { "enum": ["overview", "full", "container", "neighborhood", "path", "flow", "sequence", "state"] },
     "groupingMode": { "enum": ["domainCluster", "package", "namespace"] },
     "nodes": { "type": "array" },
     "edges": { "type": "array" },

@@ -1,0 +1,87 @@
+{
+  "$schema": "canopy.author.v1",
+  "title": "Checkout & Fulfillment Architecture",
+  "description": "Async order placement using a transactional outbox to decouple payment authorization from warehouse fulfillment.",
+  "preset": "c4",
+  "view": "auto",
+  "tags": ["commerce", "payments", "rfc-042"],
+  "groups": {
+    "edge": "Edge & API",
+    "checkout": "Checkout Domain",
+    "fulfillment": "Fulfillment Domain"
+  },
+  "annotations": [
+    {
+      "title": "Why Transactional Outbox?",
+      "target": "checkout-api",
+      "kind": "decision",
+      "body": "Writing order + outbox rows in one Postgres transaction eliminates dual-write drift during broker blips."
+    },
+    {
+      "title": "External Payment Latency",
+      "target": "stripe",
+      "kind": "warning",
+      "body": "Keep Stripe authorization strictly outside the Postgres transaction so slow HTTP responses never hold DB locks."
+    }
+  ],
+  "nodes": [
+    { "key": "web", "label": "Storefront UI", "kind": "client", "group": "edge" },
+    { "key": "gw", "label": "API Gateway", "kind": "gateway", "group": "edge" },
+    { "key": "checkout-api", "label": "Checkout Service", "kind": "service", "group": "checkout", "summary": "Validates cart, authorizes payment, and persists order + outbox." },
+    { "key": "orders-db", "label": "Orders DB", "kind": "database", "group": "checkout", "badges": ["Postgres 16"] },
+    { "key": "nats", "label": "Order Events", "kind": "queue", "group": "checkout" },
+    { "key": "fulfill-worker", "label": "Fulfillment Worker", "kind": "worker", "group": "fulfillment" },
+    { "key": "stripe", "label": "Stripe API", "kind": "external" }
+  ],
+  "edges": [
+    { "from": "web", "to": "gw", "via": "HTTPS" },
+    { "from": "gw", "to": "checkout-api", "via": "gRPC" },
+    { "from": "checkout-api", "to": "stripe", "via": "authorize_payment" },
+    { "from": "checkout-api", "to": "orders-db", "via": "TX write + outbox" },
+    { "from": "checkout-api", "to": "nats", "via": "order.placed", "async": true },
+    { "from": "nats", "to": "fulfill-worker", "via": "consume", "async": true }
+  ],
+  "flows": [
+    {
+      "id": "place-order",
+      "title": "Place Order",
+      "trigger": "POST /v1/orders",
+      "scenarios": [
+        { "id": "standard", "label": "Standard Card", "conditions": { "needs_card_charge": true } },
+        { "id": "gift-card", "label": "Gift Card Only", "conditions": { "needs_card_charge": false } }
+      ],
+      "spans": [
+        { "id": "s1", "parentId": null, "order": 1, "from": "web", "to": "gw", "kind": "call", "label": "POST /v1/orders", "evidence": "declared" },
+        { "id": "s2", "parentId": "s1", "order": 1, "from": "gw", "to": "checkout-api", "kind": "call", "label": "CreateOrder", "evidence": "declared" },
+        { "id": "s3", "parentId": "s2", "order": 1, "fragment": "opt", "condition": "needs_card_charge", "from": "checkout-api", "to": "stripe", "kind": "external", "boundary": "network", "label": "Authorize card", "attributes": { "txState": "outside_tx", "timeoutMs": 5000 }, "evidence": "declared" },
+        { "id": "s4", "parentId": "s2", "order": 2, "boundary": "transaction", "from": "checkout-api", "to": "orders-db", "kind": "call", "label": "INSERT order + outbox", "attributes": { "txState": "open", "tables": "orders,outbox_events" }, "evidence": "declared" },
+        { "id": "s5", "parentId": "s4", "order": 1, "from": "checkout-api", "to": "nats", "kind": "enqueue", "boundary": "process", "label": "Publish order.placed", "evidence": "declared" },
+        { "id": "s6", "parentId": null, "links": ["s5"], "order": 2, "from": "nats", "to": "fulfill-worker", "kind": "consume", "label": "Reserve shipment", "evidence": "declared" }
+      ]
+    },
+    {
+      "id": "cancel-order",
+      "title": "Cancel Order",
+      "trigger": "POST /v1/orders/:id/cancel",
+      "steps": [
+        { "from": "web", "to": "gw", "label": "POST /v1/orders/:id/cancel" },
+        { "from": "gw", "to": "checkout-api", "label": "CancelOrder" },
+        { "from": "checkout-api", "to": "orders-db", "label": "UPDATE status = cancelled", "boundary": "transaction" },
+        { "from": "checkout-api", "to": "stripe", "kind": "external", "label": "Void / refund payment", "boundary": "network" }
+      ]
+    }
+  ],
+  "states": [
+    {
+      "owner": "orders-db",
+      "field": "order.status",
+      "initial": "pending",
+      "values": ["pending", "authorized", "fulfilled", "cancelled"],
+      "transitions": [
+        { "from": "pending", "to": "authorized", "event": "payment_ok" },
+        { "from": "authorized", "to": "fulfilled", "event": "shipment_dispatched" },
+        { "from": ["pending", "authorized"], "to": "cancelled", "event": "cancel_requested" }
+      ]
+    }
+  ]
+}

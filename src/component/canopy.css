@@ -336,6 +336,19 @@ svg.scene.panning { cursor: grabbing; }
   stroke-width: 1.2;
   stroke-dasharray: 4 4;
 }
+.tx-box {
+  fill: color-mix(in srgb, var(--c-mod) 9%, transparent);
+  stroke: var(--c-mod);
+  stroke-width: 1.2;
+  stroke-dasharray: 5 3;
+}
+.tx-label {
+  font-family: var(--c-ff-data);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  fill: var(--c-mod);
+}
 
 /* Legible dimmed contrast + calm transitions for playback steps */
 .node-g { cursor: pointer; transition: opacity 0.28s ease; }
@@ -357,7 +370,8 @@ svg.scene.panning { cursor: grabbing; }
   stroke-width: 1.25;
   vector-effect: non-scaling-stroke;
 }
-.card-rect.kind-external { stroke: var(--c-rule2); stroke-dasharray: 4 3; fill: color-mix(in srgb, var(--c-surface) 55%, var(--c-bg)); }
+.card-rect.kind-external,
+.card-rect[data-dashed="true"] { stroke: var(--c-rule2); stroke-dasharray: 4 3; fill: color-mix(in srgb, var(--c-surface) 55%, var(--c-bg)); }
 .card-rect.kind-tail { fill: var(--c-surface); stroke: var(--c-rule); stroke-dasharray: 3 3; }
 .card-rect.status-proposed { stroke: var(--c-fresh); stroke-dasharray: 4 2; stroke-width: 1.85; fill: color-mix(in srgb, var(--c-fresh) 10%, var(--c-bg)); }
 .card-rect.status-modified { stroke: var(--c-mod); stroke-width: 1.85; fill: color-mix(in srgb, var(--c-mod) 8%, var(--c-bg)); }
@@ -396,21 +410,26 @@ svg.scene.panning { cursor: grabbing; }
   pointer-events: none;
 }
 
-.chip-bg { rx: 4; ry: 4; stroke-width: 1; fill: var(--c-surface); stroke: var(--c-rule2); }
-.chip-bg.kind-domain, .chip-bg.kind-service { fill: color-mix(in srgb, var(--c-select) 16%, transparent); stroke: color-mix(in srgb, var(--c-select) 50%, transparent); }
-.chip-bg.kind-controller { fill: color-mix(in srgb, var(--c-link) 16%, transparent); stroke: color-mix(in srgb, var(--c-link) 50%, transparent); }
-.chip-bg.kind-model, .chip-bg.kind-table { fill: color-mix(in srgb, var(--c-fresh) 16%, transparent); stroke: color-mix(in srgb, var(--c-fresh) 50%, transparent); }
-.chip-bg.kind-job, .chip-bg.kind-mailer { fill: color-mix(in srgb, var(--c-hot) 16%, transparent); stroke: color-mix(in srgb, var(--c-hot) 50%, transparent); }
-.chip-bg.kind-queue { fill: color-mix(in srgb, var(--c-mod) 16%, transparent); stroke: color-mix(in srgb, var(--c-mod) 50%, transparent); }
-.chip-bg.status-proposed { fill: color-mix(in srgb, var(--c-fresh) 20%, transparent); stroke: var(--c-fresh); }
+.card-divider {
+  stroke: var(--c-rule);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+}
+.card-divider.status-proposed { stroke: color-mix(in srgb, var(--c-fresh) 45%, var(--c-rule)); }
+.card-divider.status-modified { stroke: color-mix(in srgb, var(--c-mod) 45%, var(--c-rule)); }
+.card-divider.status-removed { stroke: color-mix(in srgb, var(--c-risk) 45%, var(--c-rule)); }
 
-.chip-glyph { fill: none; stroke: var(--c-mut); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
-.chip-glyph.kind-domain, .chip-glyph.kind-service { stroke: var(--c-select); }
-.chip-glyph.kind-controller { stroke: var(--c-link); }
-.chip-glyph.kind-model, .chip-glyph.kind-table { stroke: var(--c-fresh); }
-.chip-glyph.kind-job, .chip-glyph.kind-mailer { stroke: var(--c-hot); }
-.chip-glyph.kind-queue { stroke: var(--c-mod); }
+.chip-glyph { fill: none; stroke: var(--c-mut); stroke-width: 1.45; stroke-linecap: round; stroke-linejoin: round; }
+.chip-glyph[data-accent="select"], .chip-glyph.kind-domain, .chip-glyph.kind-service { stroke: var(--c-select); }
+.chip-glyph[data-accent="link"], .chip-glyph.kind-controller { stroke: var(--c-link); }
+.chip-glyph[data-accent="fresh"], .chip-glyph.kind-model, .chip-glyph.kind-table { stroke: var(--c-fresh); }
+.chip-glyph[data-accent="hot"], .chip-glyph.kind-job, .chip-glyph.kind-mailer { stroke: var(--c-hot); }
+.chip-glyph[data-accent="mod"], .chip-glyph.kind-queue { stroke: var(--c-mod); }
+.chip-glyph[data-accent="risk"] { stroke: var(--c-risk); }
+.chip-glyph[data-accent="mut"] { stroke: var(--c-mut); }
 .chip-glyph.status-proposed { stroke: var(--c-fresh); }
+.chip-glyph.status-modified { stroke: var(--c-mod); }
+.chip-glyph.status-removed { stroke: var(--c-risk); }
 
 .t-eyebrow { font-family: var(--c-ff-ui); font-size: 9.2px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; fill: var(--c-mut); }
 .t-title { font-family: var(--c-ff-ui); font-size: 12px; font-weight: 600; fill: var(--c-bright); }
@@ -1442,6 +1461,8 @@ pre.export-pre {
 
 @media (forced-colors: active) {
   .card-rect { stroke: CanvasText; fill: Canvas; }
+  .card-divider { stroke: CanvasText; }
+  .chip-glyph { stroke: CanvasText; }
   .edge-path { stroke: CanvasText; }
   .node-g.selected .card-rect { stroke: Highlight; stroke-width: 2.5; }
 }

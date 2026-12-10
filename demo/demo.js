@@ -1,10 +1,15 @@
 import {
   canopyEdgeId,
   canopyNodeId,
+  compileAuthoringDiff,
+  compileAuthoringDoc,
   fromWoodsExport,
   fromWoodsMapBlastOverlay,
   fromWoodsMapFlowOverlay,
   fromWoodsMapTimelineOverlay,
+  isAuthoringDiffDoc,
+  isAuthoringDoc,
+  validateDiff,
   validateGraph,
   WOODS_MAP_ID_OPTIONS
 } from '/assets/canopy.esm.js';
@@ -519,14 +524,59 @@ btnCvd.addEventListener('click', () => {
 async function loadCustomGraphFile(file) {
   try {
     const parsed = JSON.parse(await file.text());
-    const check = validateGraph(parsed);
-    if (!check.valid) {
-      cspPill.classList.add('has-error');
-      cspText.textContent = `Invalid arch.graph.v1: ${check.issues[0]?.message ?? 'schema error'}`;
+
+    // Auto-detect proposal diff (canonical arch.diff.v1 or shorthand canopy.diff.author.v1)
+    if (parsed?.schemaVersion === 'arch.diff.v1' || isAuthoringDiffDoc(parsed)) {
+      let diffObj = parsed;
+      if (isAuthoringDiffDoc(parsed)) {
+        const base = map.getGraph();
+        if (!base) {
+          cspPill.classList.add('has-error');
+          cspText.textContent = 'Load a base graph before applying a shorthand proposal diff.';
+          return;
+        }
+        const compiled = compileAuthoringDiff(parsed, base);
+        if (!compiled.ok || !compiled.diff) {
+          cspPill.classList.add('has-error');
+          cspText.textContent = `Invalid diff shorthand: ${compiled.issues[0]?.message ?? 'compile error'}`;
+          return;
+        }
+        diffObj = compiled.diff;
+      } else {
+        const check = validateDiff(parsed);
+        if (!check.valid) {
+          cspPill.classList.add('has-error');
+          cspText.textContent = `Invalid arch.diff.v1: ${check.issues[0]?.message ?? 'schema error'}`;
+          return;
+        }
+      }
+      cspPill.classList.remove('has-error');
+      cspText.textContent = `Applied diff ${file.name} (${diffObj.operations.length} ops) · CSP + TT: ${cspViolations} violations`;
+      await map.setDiff(diffObj);
       return;
     }
+
+    // Auto-detect graph (canonical arch.graph.v1 or shorthand canopy.author.v1)
+    let graphObj = parsed;
+    if (isAuthoringDoc(parsed)) {
+      const compiled = compileAuthoringDoc(parsed);
+      if (!compiled.ok || !compiled.graph) {
+        cspPill.classList.add('has-error');
+        cspText.textContent = `Invalid canopy.author.v1: ${compiled.issues[0]?.message ?? 'compile error'}`;
+        return;
+      }
+      graphObj = compiled.graph;
+    } else {
+      const check = validateGraph(parsed);
+      if (!check.valid) {
+        cspPill.classList.add('has-error');
+        cspText.textContent = `Invalid arch.graph.v1: ${check.issues[0]?.message ?? 'schema error'}`;
+        return;
+      }
+    }
+
     cspPill.classList.remove('has-error');
-    cspText.textContent = `Loaded ${file.name} (${parsed.nodes.length.toLocaleString()} units) · CSP + TT: ${cspViolations} violations`;
+    cspText.textContent = `Loaded ${file.name} (${graphObj.nodes.length.toLocaleString()} units) · CSP + TT: ${cspViolations} violations`;
     activeDataset = 'custom';
     activeOverlay = null;
     syncOverlayButtons();
@@ -534,8 +584,8 @@ async function loadCustomGraphFile(file) {
     for (const b of datasetBtns) b.setAttribute('aria-pressed', 'false');
     quickJumps.classList.add('hidden');
     overlayControls.classList.add('hidden');
-    map.setAttribute('preset', parsed.preset || 'c4');
-    await map.setGraph(parsed, null);
+    map.setAttribute('preset', graphObj.preset || 'c4');
+    await map.setGraph(graphObj, null);
   } catch (err) {
     cspPill.classList.add('has-error');
     cspText.textContent = `JSON load failed: ${err instanceof Error ? err.message : String(err)}`;

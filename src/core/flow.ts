@@ -42,12 +42,23 @@ export interface LaneLayoutEdge {
   label: string;
   kind: FlowSpan['kind'];
   async: boolean;
+  boundary?: FlowSpan['boundary'];
   branch?: string;
   condition?: string;
   evidence: EvidenceKind;
+  attributes?: FlowSpan['attributes'];
   waveIndex: number;
   points: Array<{ x: number; y: number }>;
   labelPos: { x: number; y: number };
+}
+
+export interface TransactionBoundaryBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  label: string;
+  spanIds: string[];
 }
 
 export interface LanesLayout {
@@ -57,6 +68,7 @@ export interface LanesLayout {
   nodes: LaneLayoutNode[];
   edges: LaneLayoutEdge[];
   forks: Array<{ x: number; y: number; waveIndex: number; branchCount: number }>;
+  txBoxes: TransactionBoundaryBox[];
 }
 
 export interface SequenceLayout {
@@ -70,13 +82,17 @@ export interface SequenceLayout {
     toX: number;
     y: number;
     label: string;
+    kind: FlowSpan['kind'];
     async: boolean;
+    boundary?: FlowSpan['boundary'];
     evidence: EvidenceKind;
     fragment?: string;
     condition?: string;
     repeat?: string;
+    attributes?: FlowSpan['attributes'];
     skipped: boolean;
   }>;
+  txBoxes: TransactionBoundaryBox[];
 }
 
 export interface StateLayout {
@@ -104,20 +120,41 @@ function inferLane(node: ArchNode | undefined): string {
   if (node?.layer) return node.layer.toUpperCase();
   switch (node?.type) {
     case 'controller':
+    case 'route':
     case 'graphql':
+    case 'middleware':
+    case 'action_cable_channel':
     case 'component':
+    case 'person':
+    case 'client':
+    case 'gateway':
+    case 'api':
       return 'HTTP';
     case 'service':
+    case 'container':
       return 'SERVICE';
     case 'model':
     case 'table':
     case 'database_table':
+    case 'database_view':
+    case 'datastore':
+    case 'database':
+    case 'storage':
+    case 'cache':
+    case 'caching':
       return 'MODEL / TX';
     case 'job':
+    case 'scheduled_job':
+    case 'rake_task':
     case 'mailer':
     case 'queue':
+    case 'worker':
+    case 'cron':
+    case 'topic':
+    case 'event':
       return 'ASYNC JOBS';
     case 'external':
+    case 'external_consumer':
       return 'EXTERNAL';
     default:
       return 'SERVICE';
@@ -129,9 +166,10 @@ export function evaluateFlow(flow: ArchFlow, scenarioId: string | null = null): 
   const skippedSpanIds = new Set<string>();
 
   if (scenario) {
+    const conds = scenario.conditions && typeof scenario.conditions === 'object' ? scenario.conditions : null;
     for (const sp of flow.spans) {
-      if (sp.condition && Object.hasOwn(scenario.conditions, sp.condition)) {
-        const val = scenario.conditions[sp.condition];
+      if (sp.condition && conds && Object.hasOwn(conds, sp.condition)) {
+        const val = conds[sp.condition];
         if (val === false || val === 'false') {
           skippedSpanIds.add(sp.id);
         }
@@ -254,8 +292,10 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
   const branchOfNode = new Map<string, string>();
   const seen = new Set<string>();
 
+  const pruneSkipped = !evaluated.isPossibleUnion;
   for (const w of evaluated.waves) {
     for (const sp of w.spans) {
+      if (pruneSkipped && evaluated.skippedSpanIds.has(sp.id)) continue;
       if (!seen.has(sp.from)) { seen.add(sp.from); involvedIds.push(sp.from); }
       if (!seen.has(sp.to)) { seen.add(sp.to); involvedIds.push(sp.to); }
       if (sp.branch && !branchOfNode.has(sp.to)) branchOfNode.set(sp.to, sp.branch);
@@ -282,6 +322,7 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
   let skipLaneCount = 0;
   for (const w of evaluated.waves) {
     for (const sp of w.spans) {
+      if (pruneSkipped && evaluated.skippedSpanIds.has(sp.id)) continue;
       const si = laneIndexOf.get(inferLane(nodeMap.get(sp.from))) ?? 0;
       const ti = laneIndexOf.get(inferLane(nodeMap.get(sp.to))) ?? 0;
       if (Math.abs(ti - si) > 1) skipLaneCount++;
@@ -347,18 +388,20 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
     let forkJunctionX = 0;
     if (wave.isFork && wave.forkFromNodeId) {
       const src = posMap.get(wave.forkFromNodeId);
-      if (src) {
+      const activeBranches = wave.spans.filter((s) => !evaluated.skippedSpanIds.has(s.id)).length;
+      if (src && activeBranches >= 1) {
         forkJunctionX = src.x + src.width + 32;
         forks.push({
           x: forkJunctionX,
           y: src.y + Math.floor(src.height / 2),
           waveIndex: wave.index,
-          branchCount: wave.spans.filter((s) => !evaluated.skippedSpanIds.has(s.id)).length
+          branchCount: activeBranches
         });
       }
     }
 
     for (const sp of wave.spans) {
+      if (pruneSkipped && evaluated.skippedSpanIds.has(sp.id)) continue;
       const s = posMap.get(sp.from);
       const t = posMap.get(sp.to);
       if (!s || !t) continue;
@@ -405,6 +448,19 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
             y: ty < sy ? ty - 16 : ty + 18
           };
         }
+      } else if (sp.from === sp.to) {
+        // Self-call loop tucked cleanly below the card so it never covers the card title
+        const lx = s.x + Math.round(s.width * 0.35);
+        const rx = s.x + Math.round(s.width * 0.65);
+        const by = s.y + s.height;
+        const loopY = by + 22;
+        points = [
+          { x: lx, y: by },
+          { x: lx, y: loopY },
+          { x: rx, y: loopY },
+          { x: rx, y: by }
+        ];
+        labelPos = { x: Math.round((lx + rx) / 2), y: loopY + 14 };
       } else if (s.x === t.x) {
         const cx = s.x + Math.floor(s.width / 2);
         const sy = s.y < t.y ? s.y + s.height : s.y;
@@ -428,9 +484,11 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
         label: sp.label ?? sp.triggerPhase ?? sp.kind,
         kind: sp.kind,
         async: sp.kind === 'enqueue' || sp.kind === 'consume',
+        boundary: sp.boundary,
         branch: sp.branch,
         condition: sp.condition,
         evidence: sp.evidence,
+        attributes: sp.attributes,
         waveIndex: wave.index,
         points,
         labelPos
@@ -438,23 +496,59 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
     }
   }
 
+  // Compute bounding transaction boundary boxes around transaction-scoped edges
+  const txBoxes: TransactionBoundaryBox[] = [];
+  const txEdges = edges.filter((e) => e.boundary === 'transaction');
+  if (txEdges.length > 0) {
+    let minX = Number.POSITIVE_INFINITY;
+    let minY = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    let maxY = Number.NEGATIVE_INFINITY;
+    const spanIds: string[] = [];
+    for (const e of txEdges) {
+      spanIds.push(e.spanId);
+      const sn = posMap.get(e.from);
+      const tn = posMap.get(e.to);
+      for (const n of [sn, tn]) {
+        if (!n) continue;
+        if (n.x < minX) minX = n.x;
+        if (n.y < minY) minY = n.y;
+        if (n.x + n.width > maxX) maxX = n.x + n.width;
+        if (n.y + n.height > maxY) maxY = n.y + n.height;
+      }
+    }
+    if (Number.isFinite(minX)) {
+      txBoxes.push({
+        x: Math.max(8, minX - 12),
+        y: Math.max(8, minY - 22),
+        width: Math.max(40, maxX - minX + 24),
+        height: Math.max(40, maxY - minY + 34),
+        label: 'TX BOUNDARY',
+        spanIds
+      });
+    }
+  }
+
   const width = Math.max(640, leftPad * 2 + lanes.length * laneW + Math.max(0, lanes.length - 1) * laneGap);
   const height = laneH + 32;
-  return { width, height, lanes, nodes, edges, forks };
+  return { width, height, lanes, nodes, edges, forks, txBoxes };
 }
 
 export function layoutFlowSequence(evaluated: EvaluatedFlow, graph: ArchGraphV1): SequenceLayout {
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
   const actorIds: string[] = [];
   const seen = new Set<string>();
-  const flatSpans = evaluated.waves.flatMap((w) => w.spans);
+  const pruneSkipped = !evaluated.isPossibleUnion;
+  const flatSpans = evaluated.waves
+    .flatMap((w) => w.spans)
+    .filter((sp) => !pruneSkipped || !evaluated.skippedSpanIds.has(sp.id));
   for (const sp of flatSpans) {
     if (!seen.has(sp.from)) { seen.add(sp.from); actorIds.push(sp.from); }
     if (!seen.has(sp.to)) { seen.add(sp.to); actorIds.push(sp.to); }
   }
 
-  const colW = 172;
-  const actorW = 148;
+  const colW = 192;
+  const actorW = 168;
   const leftPad = 24;
   const topY = 20;
   const msgStartY = 108;
@@ -484,16 +578,52 @@ export function layoutFlowSequence(evaluated: EvaluatedFlow, graph: ArchGraphV1)
     toX: actorX.get(sp.to) ?? leftPad + colW,
     y: msgStartY + idx * msgGap,
     label: sp.label ?? sp.triggerPhase ?? sp.kind,
+    kind: sp.kind,
     async: sp.kind === 'enqueue' || sp.kind === 'consume',
+    boundary: sp.boundary,
     evidence: sp.evidence,
     fragment: sp.fragment,
     condition: sp.condition,
     repeat: sp.repeat ? `${sp.repeat.kind}${sp.repeat.max ? ` ${sp.repeat.max}×` : ''}` : undefined,
+    attributes: sp.attributes,
     skipped: evaluated.skippedSpanIds.has(sp.id)
   }));
 
-  const width = Math.max(520, leftPad * 2 + actorIds.length * colW);
-  return { width, height: bottomY + 24, actors, messages };
+  // Group contiguous transaction-boundary messages into shaded TX region boxes
+  const txBoxes: TransactionBoundaryBox[] = [];
+  let i = 0;
+  while (i < messages.length) {
+    if (messages[i]!.boundary !== 'transaction') {
+      i++;
+      continue;
+    }
+    const start = i;
+    let minX = Number.POSITIVE_INFINITY;
+    let maxX = Number.NEGATIVE_INFINITY;
+    const spanIds: string[] = [];
+    while (i < messages.length && messages[i]!.boundary === 'transaction') {
+      const m = messages[i]!;
+      spanIds.push(m.spanId);
+      minX = Math.min(minX, m.fromX, m.toX);
+      maxX = Math.max(maxX, m.fromX, m.toX);
+      i++;
+    }
+    const firstY = messages[start]!.y;
+    const lastY = messages[i - 1]!.y;
+    txBoxes.push({
+      x: Math.max(10, minX - 28),
+      y: firstY - 26,
+      width: Math.max(120, maxX - minX + 56),
+      height: lastY - firstY + 42,
+      label: 'TX',
+      spanIds
+    });
+  }
+
+  const lastActorX = actors.length > 0 ? actors[actors.length - 1]!.x : leftPad;
+  const hasRightmostSelfCall = messages.some((m) => m.fromX === m.toX && m.fromX === lastActorX);
+  const width = Math.max(520, leftPad * 2 + actorIds.length * colW + (hasRightmostSelfCall ? 140 : 0));
+  return { width, height: bottomY + 24, actors, messages, txBoxes };
 }
 
 export function layoutStateMachine(sm: ArchStateMachine, graph: ArchGraphV1): StateLayout {
@@ -538,6 +668,23 @@ export function layoutStateMachine(sm: ArchStateMachine, graph: ArchGraphV1): St
 
   const transitions: StateLayout['transitions'] = [];
   let dropSlot = 0;
+  let midRowSlot = 0;
+  const placedStateLabels: Array<{ x: number; y: number }> = [];
+  const hasInterveningStateX = (x1: number, x2: number, y: number, skipA: string, skipB: string): boolean => {
+    const lo = Math.min(x1, x2);
+    const hi = Math.max(x1, x2);
+    return states.some(
+      (st) => st.id !== skipA && st.id !== skipB && st.x < hi && st.x + st.width > lo && y >= st.y - 6 && y <= st.y + st.height + 6
+    );
+  };
+  const hasInterveningStateY = (x: number, y1: number, y2: number, skipA: string, skipB: string): boolean => {
+    const lo = Math.min(y1, y2);
+    const hi = Math.max(y1, y2);
+    return states.some(
+      (st) => st.id !== skipA && st.id !== skipB && st.y < hi && st.y + st.height > lo && x >= st.x - 6 && x <= st.x + st.width + 6
+    );
+  };
+
   for (let tIdx = 0; tIdx < sm.transitions.length; tIdx++) {
     const tr = sm.transitions[tIdx]!;
     const sources = typeof tr.from === 'string'
@@ -558,32 +705,60 @@ export function layoutStateMachine(sm: ArchStateMachine, graph: ArchGraphV1): St
       let points: Array<{ x: number; y: number }>;
       let labelPos: { x: number; y: number };
 
-      if (s.x < t.x) {
+      if (from === tr.to) {
+        // Self-transition loop off the right edge of the state card
+        const rx = s.x + s.width;
+        const ry = s.y + 18;
+        points = [{ x: rx, y: ry }, { x: rx + 26, y: ry }, { x: rx + 26, y: ry + 26 }, { x: rx, y: ry + 26 }];
+        labelPos = { x: rx + 40, y: ry + 13 };
+      } else if (s.x < t.x && sy === ty && !hasInterveningStateX(sx, tx, sy, from, tr.to)) {
         const midX = Math.round((sx + tx) / 2);
-        points = sy === ty
-          ? [{ x: sx, y: sy }, { x: tx, y: ty }]
-          : [{ x: sx, y: sy }, { x: midX, y: sy }, { x: midX, y: ty }, { x: tx, y: ty }];
-        labelPos = { x: midX, y: Math.min(sy, ty) - 18 };
-      } else if (s.x === t.x && s.y < t.y) {
-        // Direct vertical drop (e.g. draft -> void) — never loops underneath the target card
-        const cx = s.x + Math.floor(s.width / 2);
+        points = [{ x: sx, y: sy }, { x: tx, y: ty }];
+        labelPos = { x: midX, y: sy - 16 };
+      } else if (s.x < t.x && sy !== ty && !hasInterveningStateX(sx, tx, sy, from, tr.to) && !hasInterveningStateY(Math.round((sx + tx) / 2), sy, ty, from, tr.to)) {
+        const midX = Math.round((sx + tx) / 2);
+        points = [{ x: sx, y: sy }, { x: midX, y: sy }, { x: midX, y: ty }, { x: tx, y: ty }];
+        labelPos = { x: midX, y: Math.min(sy, ty) - 16 };
+      } else if (s.x === t.x && s.y < t.y && !hasInterveningStateY(s.x + Math.floor(s.width / 2), s.y + s.height, t.y, from, tr.to)) {
+        const cx = s.x + Math.floor(s.width / 2) + 14;
         points = [{ x: cx, y: s.y + s.height }, { x: cx, y: t.y }];
-        labelPos = { x: cx + 34, y: Math.round((s.y + s.height + t.y) / 2) };
-      } else if (s.x > t.x && s.y < t.y) {
-        // Upper-right to lower-left (e.g. open -> void): drop down then enter target's right side cleanly
+        labelPos = { x: cx + 44, y: Math.round((s.y + s.height + t.y) / 2) };
+      } else if (s.x === t.x && s.y > t.y && !hasInterveningStateY(s.x + Math.floor(s.width / 2), t.y + t.height, s.y, from, tr.to)) {
+        // Direct upward vertical transition (offset left so bidirectional pairs never overlap)
+        const cx = s.x + Math.floor(s.width / 2) - 14;
+        points = [{ x: cx, y: s.y }, { x: cx, y: t.y + t.height }];
+        labelPos = { x: cx - 44, y: Math.round((s.y + t.y + t.height) / 2) };
+      } else if (s.y < t.y) {
+        // Upper row to lower row across columns: route cleanly through the open horizontal corridor between rows
         const scx = s.x + Math.floor(s.width / 2);
-        const enterX = t.x + t.width;
-        const enterY = t.y + Math.floor(t.height / 2);
-        points = [{ x: scx, y: s.y + s.height }, { x: scx, y: enterY }, { x: enterX, y: enterY }];
-        labelPos = { x: Math.round((scx + enterX) / 2), y: enterY - 16 };
+        const tcx = t.x + Math.floor(t.width / 2);
+        const corridorY = Math.round((s.y + s.height + t.y) / 2) + (midRowSlot % 2 === 0 ? -10 : 12);
+        midRowSlot++;
+        points = [
+          { x: scx, y: s.y + s.height },
+          { x: scx, y: corridorY },
+          { x: tcx, y: corridorY },
+          { x: tcx, y: t.y }
+        ];
+        labelPos = { x: Math.round((scx + tcx) / 2), y: corridorY - 12 };
       } else {
-        const dropY = Math.max(s.y + s.height, t.y + t.height) + 28 + dropSlot * 24;
+        // Same-row skip/backward or lower-to-upper: route cleanly underneath all cards in the bottom gutter
+        const maxCardBottom = Math.max(...states.map((st) => st.y + st.height));
+        const dropY = maxCardBottom + 28 + dropSlot * 28;
         dropSlot++;
         const scx = s.x + Math.floor(s.width / 2);
         const tcx = t.x + Math.floor(t.width / 2);
         points = [{ x: scx, y: s.y + s.height }, { x: scx, y: dropY }, { x: tcx, y: dropY }, { x: tcx, y: t.y + t.height }];
-        labelPos = { x: Math.round((scx + tcx) / 2), y: dropY + 15 };
+        labelPos = { x: Math.round((scx + tcx) / 2), y: dropY - 11 };
       }
+
+      // Nudge label vertically if another transition label already occupies the same spot
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const collides = placedStateLabels.some((p) => Math.abs(p.x - labelPos.x) < 88 && Math.abs(p.y - labelPos.y) < 18);
+        if (!collides) break;
+        labelPos = { x: labelPos.x, y: labelPos.y + (attempt % 2 === 0 ? -18 : 22) };
+      }
+      placedStateLabels.push(labelPos);
 
       transitions.push({
         id: `tr_${tIdx}_${from}_${tr.to}`,
@@ -598,8 +773,10 @@ export function layoutStateMachine(sm: ArchStateMachine, graph: ArchGraphV1): St
     }
   }
 
-  const width = Math.max(520, ...states.map((s) => s.x + s.width + 44));
-  const height = Math.max(320, ...states.map((s) => s.y + s.height + 64));
+  const maxTrX = transitions.reduce((acc, tr) => Math.max(acc, tr.labelPos.x + 80, ...tr.points.map((pt) => pt.x + 24)), 0);
+  const maxTrY = transitions.reduce((acc, tr) => Math.max(acc, tr.labelPos.y + 28, ...tr.points.map((pt) => pt.y + 24)), 0);
+  const width = Math.max(520, maxTrX, ...states.map((s) => s.x + s.width + 44));
+  const height = Math.max(320, maxTrY, ...states.map((s) => s.y + s.height + 64));
   return {
     width,
     height,

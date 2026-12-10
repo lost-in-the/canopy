@@ -1,5 +1,6 @@
+import { evaluateFlow } from './flow.ts';
 import { compareCodePoints, sanitizeMermaidId } from './ids.ts';
-import type { ArchDiffV1, ArchFlow, ArchGraphV1, ArchSliceV1, ArchStateMachine, VerifyDiffResult } from './types.ts';
+import type { ArchDiffV1, ArchFlow, ArchGraphV1, ArchSliceV1, ArchStateMachine, FlowSpan, VerifyDiffResult } from './types.ts';
 
 /** Matches GitHub / WoodsMap::MermaidExport refusal threshold (65,536 UTF-8 bytes). */
 export const GITHUB_MERMAID_BYTE_BUDGET = 65536;
@@ -29,7 +30,8 @@ function stripControlChars(text: string, stripWhitespaceControls = false): strin
 }
 
 /**
- * Escapes all Mermaid-significant characters (`#`, `"`, `<`, `>`, `&`, backticks, CR/LF, control chars).
+ * Escapes all Mermaid-significant characters (`#`, `"`, `<`, `>`, `&`, backticks, CR/LF, control chars)
+ * for quoted flowchart/state labels.
  */
 export function escapeMermaidLabel(text: string): string {
   return stripControlChars(text)
@@ -40,6 +42,26 @@ export function escapeMermaidLabel(text: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '#quot;')
     .replace(/`/g, '#96;');
+}
+
+/**
+ * Escapes text for Mermaid `sequenceDiagram` messages & participant aliases.
+ * Mermaid's sequence lexer treats bare `;` as a statement separator and `#` as an entity/comment prefix;
+ * never emit HTML `&amp;`/`&lt;`/`&gt;` entities here (their trailing `;` triggers parse errors).
+ */
+export function escapeMermaidSequenceText(text: string): string {
+  const ENTITIES: Record<string, string> = {
+    '#': '#35;',
+    ';': '#59;',
+    '<': '#60;',
+    '>': '#62;',
+    '&': '#38;',
+    '`': '#96;'
+  };
+  return stripControlChars(text)
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/[#;<>&`]/g, (ch) => ENTITIES[ch] ?? ch)
+    .trim();
 }
 
 /**
@@ -179,16 +201,33 @@ export function toMermaid(
 }
 
 /**
- * Exports an OTel-shaped ArchFlow to native Mermaid `sequenceDiagram` with `par`/`opt`/`loop` blocks.
+ * Exports an ArchFlow to Mermaid `sequenceDiagram` in hierarchical execution order
+ * (`evaluateFlow` waves), emitting `rect` blocks for transaction boundaries and
+ * `alt`/`opt`/`loop` blocks for branching fragments without bare `;` syntax errors.
  */
-export function toMermaidSequence(flow: ArchFlow, graph: ArchGraphV1, maxBytes = GITHUB_MERMAID_BYTE_BUDGET): MermaidExportResult {
+export function toMermaidSequence(
+  flow: ArchFlow,
+  graph: ArchGraphV1,
+  maxBytes = GITHUB_MERMAID_BYTE_BUDGET,
+  scenarioId: string | null = null
+): MermaidExportResult {
   const nodeMap = new Map(graph.nodes.map((n) => [n.id, n]));
+  const evaluated = evaluateFlow(flow, scenarioId);
+  const pruneSkipped = !evaluated.isPossibleUnion;
+  const ordered: FlowSpan[] = [];
+  for (const w of evaluated.waves) {
+    for (const sp of w.spans) {
+      if (pruneSkipped && evaluated.skippedSpanIds.has(sp.id)) continue;
+      ordered.push(sp);
+    }
+  }
+
   const actorIds: string[] = [];
   const seen = new Set<string>();
   const addActor = (id: string) => {
     if (!seen.has(id)) { seen.add(id); actorIds.push(id); }
   };
-  for (const sp of flow.spans) {
+  for (const sp of ordered) {
     addActor(sp.from);
     addActor(sp.to);
   }
@@ -199,26 +238,45 @@ export function toMermaidSequence(flow: ArchFlow, graph: ArchGraphV1, maxBytes =
     const mid = sanitizeMermaidId(id);
     midMap.set(id, mid);
     const label = nodeMap.get(id)?.label ?? nodeMap.get(id)?.identifier ?? id;
-    lines.push(`  participant ${mid} as ${escapeMermaidLabel(label)}`);
+    lines.push(`  participant ${mid} as ${escapeMermaidSequenceText(label)}`);
   }
 
-  const ordered = [...flow.spans].sort((a, b) => a.order - b.order || compareCodePoints(a.id, b.id));
-  for (const sp of ordered) {
+  let inTx = false;
+  const emitSpan = (sp: FlowSpan, indent: string) => {
     const from = midMap.get(sp.from)!;
     const to = midMap.get(sp.to)!;
     const arrow = sp.kind === 'enqueue' || sp.kind === 'consume' ? '--)' : '->>';
-    const label = escapeMermaidLabel(sp.label ?? sp.kind);
-    if (sp.fragment === 'opt' && sp.condition) {
-      lines.push(`  opt ${escapeMermaidLabel(sp.condition)}`);
-      lines.push(`    ${from}${arrow}${to}: ${label}`);
-      lines.push('  end');
+    const label = escapeMermaidSequenceText(sp.label ?? sp.triggerPhase ?? sp.kind);
+    if (sp.fragment === 'opt' && (sp.condition || sp.branch)) {
+      lines.push(`${indent}opt ${escapeMermaidSequenceText(sp.condition ?? sp.branch ?? 'optional')}`);
+      lines.push(`${indent}  ${from}${arrow}${to}: ${label}`);
+      lines.push(`${indent}end`);
+    } else if (sp.fragment === 'alt' && (sp.condition || sp.branch)) {
+      lines.push(`${indent}alt ${escapeMermaidSequenceText(sp.condition ?? sp.branch ?? 'branch')}`);
+      lines.push(`${indent}  ${from}${arrow}${to}: ${label}`);
+      lines.push(`${indent}end`);
     } else if (sp.repeat) {
-      lines.push(`  loop ${escapeMermaidLabel(`${sp.repeat.kind}${sp.repeat.max ? ` max ${sp.repeat.max}x` : ''}`)}`);
-      lines.push(`    ${from}${arrow}${to}: ${label}`);
-      lines.push('  end');
+      lines.push(`${indent}loop ${escapeMermaidSequenceText(`${sp.repeat.kind}${sp.repeat.max ? ` max ${sp.repeat.max}x` : ''}`)}`);
+      lines.push(`${indent}  ${from}${arrow}${to}: ${label}`);
+      lines.push(`${indent}end`);
     } else {
-      lines.push(`  ${from}${arrow}${to}: ${label}`);
+      lines.push(`${indent}${from}${arrow}${to}: ${label}`);
     }
+  };
+
+  for (const sp of ordered) {
+    const isTx = sp.boundary === 'transaction';
+    if (isTx && !inTx) {
+      lines.push('  rect rgba(241, 183, 58, 0.12)');
+      inTx = true;
+    } else if (!isTx && inTx) {
+      lines.push('  end');
+      inTx = false;
+    }
+    emitSpan(sp, inTx ? '    ' : '  ');
+  }
+  if (inTx) {
+    lines.push('  end');
   }
 
   return finalizeMermaid(lines.join('\n'), maxBytes);

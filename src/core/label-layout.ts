@@ -142,7 +142,8 @@ function minDistToPolyline(px: number, py: number, pts: Array<{ x: number; y: nu
 export function placeEdgeLabelsDeterministically(
   nodes: Array<{ id: string } & RectBox>,
   edges: LabelableEdge[],
-  allPolylines?: Array<{ id: string; points: Array<{ x: number; y: number }> }>
+  allPolylines?: Array<{ id: string; points: Array<{ x: number; y: number }> }>,
+  opts?: { allowWireOverlapFallback?: boolean }
 ): Map<string, PlacedEdgeLabel> {
   const results = new Map<string, PlacedEdgeLabel>();
   if (edges.length === 0) return results;
@@ -314,6 +315,10 @@ export function placeEdgeLabelsDeterministically(
     if (bestZeroWire) {
       placedBounds.push(boxFromCenter(bestZeroWire.x, bestZeroWire.y, w, h, 0));
       results.set(e.id, { id: e.id, x: bestZeroWire.x, y: bestZeroWire.y, width: w, height: h, visible: true });
+    } else if (opts?.allowWireOverlapFallback && bestFallback) {
+      // Static exports (SVG/PNG) have no hover affordance: keep any card-free & label-free placement visible.
+      placedBounds.push(boxFromCenter(bestFallback.x, bestFallback.y, w, h, 0));
+      results.set(e.id, { id: e.id, x: bestFallback.x, y: bestFallback.y, width: w, height: h, visible: true });
     } else {
       // Suppress at rest when every card-free spot would cover an unrelated wire (revealed cleanly on direct hover!)
       const fb = bestFallback ?? rawCandidates[0] ?? {

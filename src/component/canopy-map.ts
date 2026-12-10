@@ -1,6 +1,7 @@
 import {
   applyDiff,
   buildConfluentHubBuses,
+  compileAuthoringDiff,
   computeDiffScorecard,
   createDiffDraft,
   decodeContainerCursor,
@@ -23,7 +24,9 @@ import {
   draftUpdateNode,
   evaluateFlow,
   getPreset,
+  GLYPHS,
   GraphIndex,
+  isAuthoringDiffDoc,
   layoutFlowLanes,
   layoutFlowSequence,
   layoutStateMachine,
@@ -32,10 +35,13 @@ import {
   resolveFlowOverlay,
   resolveKindStyle,
   resolveTimelineWindow,
+  roundedOrthoPath,
   toMarkdown,
   toMermaid,
   toMermaidSequence,
   toMermaidState,
+  truncateText,
+  validateDiff,
   type ArchBlastOverlay,
   type ArchDiffV1,
   type ArchFlowOverlay,
@@ -65,18 +71,6 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 type ActiveViewMode = 'architecture' | 'flow' | 'sequence' | 'state';
 
-const GLYPHS: Record<string, string> = {
-  domain: 'M2 2h3.5v3.5H2z M6.5 2H10v3.5H6.5z M2 6.5h3.5V10H2z M6.5 6.5H10V10H6.5z',
-  controller: 'M2 6h7 M6 2.5L9.5 6L6 9.5',
-  service: 'M6 1.8l1.2 2.8L10 6 7.2 7.4 6 10.2 4.8 7.4 2 6l2.8-1.4z',
-  model: 'M2.5 3.5c0-1 1.6-1.7 3.5-1.7s3.5.7 3.5 1.7v5c0 1-1.6 1.7-3.5 1.7s-3.5-.7-3.5-1.7z M2.5 3.5c0 1 1.6 1.7 3.5 1.7s3.5-.7 3.5-1.7',
-  job: 'M6.8 1.5L3 6.5h3L5.2 10.5L9 5.5H6z',
-  queue: 'M2 3.5h8 M2 6h8 M2 8.5h8',
-  external: 'M6 1.8a4.2 4.2 0 1 0 0 8.4a4.2 4.2 0 1 0 0-8.4 M2 6h8 M6 1.8c1.4 1.3 1.4 7.1 0 8.4',
-  proposed: 'M6 2.2v7.6 M2.2 6h7.6',
-  tail: 'M2.5 6h1.2 M5.4 6h1.2 M8.3 6h1.2'
-};
-
 function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   attrs: Record<string, string> = {},
@@ -93,58 +87,6 @@ function svgEl(tag: string, attrs: Record<string, string | number> = {}, text?: 
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
   if (text !== undefined) el.textContent = text;
   return el;
-}
-
-function truncateText(text: string, maxChars: number): string {
-  return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
-}
-
-/** Converts an orthogonal polyline into a smooth SVG path with clamped quadratic corner fillets. */
-function roundedOrthoPath(points: Array<{ x: number; y: number }>, radius = 8): string {
-  if (points.length === 0) return '';
-  // Collapse duplicate/collinear intermediate points so corners always get full fillet radius
-  const clean: Array<{ x: number; y: number }> = [points[0]!];
-  for (let i = 1; i < points.length; i++) {
-    const p = points[i]!;
-    const prev = clean[clean.length - 1]!;
-    if (Math.hypot(p.x - prev.x, p.y - prev.y) < 0.5) continue;
-    if (clean.length >= 2) {
-      const a = clean[clean.length - 2]!;
-      const dx1 = prev.x - a.x;
-      const dy1 = prev.y - a.y;
-      const dx2 = p.x - prev.x;
-      const dy2 = p.y - prev.y;
-      if (Math.abs(dx1 * dy2 - dy1 * dx2) < 0.5 && dx1 * dx2 + dy1 * dy2 >= 0) {
-        clean[clean.length - 1] = p;
-        continue;
-      }
-    }
-    clean.push(p);
-  }
-  if (clean.length === 1) return `M ${clean[0]!.x} ${clean[0]!.y}`;
-  if (clean.length === 2) return `M ${clean[0]!.x} ${clean[0]!.y} L ${clean[1]!.x} ${clean[1]!.y}`;
-
-  const parts: string[] = [`M ${clean[0]!.x} ${clean[0]!.y}`];
-  for (let i = 1; i < clean.length - 1; i++) {
-    const prev = clean[i - 1]!;
-    const curr = clean[i]!;
-    const next = clean[i + 1]!;
-    const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-    const d2 = Math.hypot(next.x - curr.x, next.y - curr.y);
-    const r = Math.min(radius, d1 / 2, d2 / 2);
-    if (r < 1) {
-      parts.push(`L ${curr.x} ${curr.y}`);
-      continue;
-    }
-    const p1x = curr.x - ((curr.x - prev.x) / d1) * r;
-    const p1y = curr.y - ((curr.y - prev.y) / d1) * r;
-    const p2x = curr.x + ((next.x - curr.x) / d2) * r;
-    const p2y = curr.y + ((next.y - curr.y) / d2) * r;
-    parts.push(`L ${p1x.toFixed(1)} ${p1y.toFixed(1)} Q ${curr.x} ${curr.y} ${p2x.toFixed(1)} ${p2y.toFixed(1)}`);
-  }
-  const last = clean[clean.length - 1]!;
-  parts.push(`L ${last.x} ${last.y}`);
-  return parts.join(' ');
 }
 
 export class CanopyMapElement extends HTMLElement {
@@ -178,7 +120,7 @@ export class CanopyMapElement extends HTMLElement {
   private diffFocus = true;
   private blinkAsIs = false;
   private plumbingFoldOverride: boolean | null = null;
-  private showExternals = false;
+  private showExternalsOverride: boolean | null = null;
   private hubPlateAsGraph = false;
   private hubPlateFilter = '';
   private showOverviewMatrix = false;
@@ -187,6 +129,7 @@ export class CanopyMapElement extends HTMLElement {
   private matrixFilter = '';
   private activeNavTarget:
     | { kind: 'overview' }
+    | { kind: 'full' }
     | { kind: 'container'; containerName: string }
     | { kind: 'neighborhood'; nodeId: string } = { kind: 'overview' };
 
@@ -290,6 +233,7 @@ export class CanopyMapElement extends HTMLElement {
   private crumbEl!: HTMLElement;
   private statsEl!: HTMLElement;
   private playbackBarEl!: HTMLElement;
+  private pbLeftEl!: HTMLElement;
   private playBtnEl!: HTMLButtonElement;
   private loopBtnEl!: HTMLButtonElement;
   private stepDotsEl!: HTMLElement;
@@ -728,6 +672,42 @@ export class CanopyMapElement extends HTMLElement {
       if (!this.diffDraft || this.diffDraft.operations.length === 0) return;
       void this.commitDraft(draftReset(this.diffDraft), 'Cleared proposal operations');
     });
+    const edImportInput = h('input', { type: 'file', accept: '.json,application/json', class: 'sr-only', 'aria-label': 'Import Proposal Diff JSON' }) as HTMLInputElement;
+    edImportInput.addEventListener('change', async () => {
+      const f = edImportInput.files?.[0];
+      edImportInput.value = '';
+      if (!f) return;
+      try {
+        const parsed = JSON.parse(await f.text()) as unknown;
+        if (isAuthoringDiffDoc(parsed)) {
+          if (!this.baseGraph) {
+            this.showNotice('Load a base graph before importing a shorthand proposal diff.', true);
+            return;
+          }
+          const res = compileAuthoringDiff(parsed, this.baseGraph);
+          if (!res.ok || !res.diff) {
+            this.showNotice(`Invalid diff shorthand: ${res.issues[0]?.message ?? 'compile error'}`, true);
+            return;
+          }
+          await this.setDiff(res.diff);
+          this.showNotice(`Imported proposal "${res.diff.title}" (${res.diff.operations.length} ops)`);
+        } else {
+          const check = validateDiff(parsed);
+          if (!check.valid) {
+            this.showNotice(`Invalid arch.diff.v1: ${check.issues[0]?.message ?? 'schema error'}`, true);
+            return;
+          }
+          const diffObj = parsed as ArchDiffV1;
+          await this.setDiff(diffObj);
+          this.showNotice(`Imported proposal "${diffObj.title}" (${diffObj.operations.length} ops)`);
+        }
+      } catch (err) {
+        this.showNotice(`Diff import failed: ${err instanceof Error ? err.message : String(err)}`, true);
+      }
+    });
+    const edImportBtn = h('button', { type: 'button', class: 'ed-btn-sm', 'data-ed-action': 'import-diff' }, 'Import Diff…');
+    edImportBtn.addEventListener('click', () => edImportInput.click());
+
     const edExportBtn = h('button', { type: 'button', class: 'ed-btn-sm', 'data-ed-action': 'open-export' }, 'PR Export →');
     edExportBtn.addEventListener('click', () => {
       this.showExport = true;
@@ -735,15 +715,15 @@ export class CanopyMapElement extends HTMLElement {
       this.exportDrawerEl.classList.remove('hidden');
       this.renderExportText();
     });
-    edFooter.append(this.edResetBtnEl, edExportBtn);
+    edFooter.append(this.edResetBtnEl, edImportBtn, edImportInput, edExportBtn);
     edLedger.append(this.edOpListEl, edFooter);
 
     this.editorPanelEl.append(edHeader, this.edBodyEl, edLedger);
     workspace.append(this.viewportEl, this.sidePanelEl, this.editorPanelEl);
 
-    // v1.1 Flow Playback Bar
-    this.playbackBarEl = h('div', { class: 'playback-bar hidden', role: 'region', 'aria-label': 'Flow playback controls' });
-    const pbLeft = h('div', { class: 'group' });
+    // v1.1 Flow / Sequence / State Selector & Playback Bar
+    this.playbackBarEl = h('div', { class: 'playback-bar hidden', role: 'region', 'aria-label': 'Flow and scenario controls' });
+    this.pbLeftEl = h('div', { class: 'group' });
     this.playBtnEl = h('button', { type: 'button', class: 'btn' }, 'Play');
     this.playBtnEl.addEventListener('click', () => this.toggleFlowPlay());
     this.loopBtnEl = h('button', {
@@ -758,9 +738,9 @@ export class CanopyMapElement extends HTMLElement {
       this.loopBtnEl.setAttribute('aria-pressed', String(this.flowLoop));
     });
     this.stepDotsEl = h('div', { class: 'step-dots' });
-    pbLeft.append(this.playBtnEl, this.loopBtnEl, this.stepDotsEl);
+    this.pbLeftEl.append(this.playBtnEl, this.loopBtnEl, this.stepDotsEl);
     this.scenarioWrapEl = h('div', { class: 'group' });
-    this.playbackBarEl.append(pbLeft, this.scenarioWrapEl);
+    this.playbackBarEl.append(this.pbLeftEl, this.scenarioWrapEl);
 
     // Export Drawer
     this.exportDrawerEl = h('section', { class: 'export-drawer hidden', 'aria-label': 'Export architecture' });
@@ -781,7 +761,7 @@ export class CanopyMapElement extends HTMLElement {
     btnSvg.addEventListener('click', () => {
       try {
         const svg = this.exportSvg('current');
-        if (svg) this.triggerDownload('canopy-architecture.svg', `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
+        if (svg) this.triggerDownload(`canopy-${this.viewMode}.svg`, `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`);
       } catch (err) {
         this.showNotice(err instanceof Error ? err.message : 'SVG export failed', true);
       }
@@ -789,7 +769,7 @@ export class CanopyMapElement extends HTMLElement {
     btnPng.addEventListener('click', async () => {
       try {
         const png = await this.exportPng('current');
-        if (png) this.triggerDownload('canopy-architecture.png', png.dataUrl);
+        if (png) this.triggerDownload(`canopy-${this.viewMode}.png`, png.dataUrl);
       } catch (err) {
         this.showNotice(err instanceof Error ? err.message : 'PNG export failed', true);
       }
@@ -1149,18 +1129,47 @@ export class CanopyMapElement extends HTMLElement {
     this.diffSegEl.classList.toggle('hidden', !isArch || !this.activeDiff);
     this.proposeBtnEl.classList.toggle('hidden', !isArch || !this.baseGraph);
     this.editorPanelEl.classList.toggle('hidden', !isArch || !this.showEditor);
-    this.playbackBarEl.classList.toggle('hidden', this.viewMode !== 'flow');
+    const graph = this.appliedGraph ?? this.baseGraph;
+    const activeFlow = graph?.flows?.[this.activeFlowIndex];
+    const hasSeqControls = (graph?.flows?.length ?? 0) > 1 || (activeFlow?.scenarios?.length ?? 0) > 0;
+    const showBar =
+      this.viewMode === 'flow' ||
+      (this.viewMode === 'sequence' && hasSeqControls) ||
+      (this.viewMode === 'state' && (graph?.states?.length ?? 0) > 1);
+    this.playbackBarEl.classList.toggle('hidden', !showBar);
+    this.pbLeftEl.classList.toggle('hidden', this.viewMode !== 'flow');
+    if (isArch && this.baseGraph) {
+      const hasPackage = this.baseGraph.nodes.some((n) => Boolean(n.memberships?.package));
+      const hasNamespace = this.baseGraph.nodes.some((n) => Boolean(n.memberships?.namespace));
+      this.groupSegEl.classList.toggle('hidden', !hasPackage && !hasNamespace);
+    }
   }
 
   async setGraph(graph: ArchGraphV1, diff: ArchDiffV1 | null = null, verify: VerifyDiffResult | null = null): Promise<void> {
     this.baseGraph = graph;
     this.appliedGraph = graph;
     this.presetId = graph.preset || this.getAttribute('preset') || 'rails-woods';
+    this.activeFlowIndex = 0;
+    this.activeScenarioId = null;
+    this.activeWaveIndex = 0;
+    this.activeStateIndex = 0;
     this.activeDiff = diff;
     this.diffDraft = createDiffDraft(graph, diff);
     this.lastOpResults = [];
     this.activeVerify = verify;
-    this.activeNavTarget = { kind: 'overview' };
+    this.showExternalsOverride = null;
+    const defaultView = graph.meta?.defaultView ?? 'auto';
+    const openFlat = defaultView === 'flat' || (defaultView === 'auto' && graph.nodes.length <= 30);
+    this.activeNavTarget = openFlat ? { kind: 'full' } : { kind: 'overview' };
+
+    const hasPackage = graph.nodes.some((n) => Boolean(n.memberships?.package));
+    const hasNamespace = graph.nodes.some((n) => Boolean(n.memberships?.namespace));
+    this.groupSegEl.querySelector('[data-group="package"]')?.classList.toggle('hidden', !hasPackage);
+    this.groupSegEl.querySelector('[data-group="namespace"]')?.classList.toggle('hidden', !hasNamespace);
+    if ((this.groupingMode === 'package' && !hasPackage) || (this.groupingMode === 'namespace' && !hasNamespace)) {
+      this.groupingMode = 'domainCluster';
+      this.syncPressed(this.groupSegEl, 'data-group', 'domainCluster');
+    }
     this.syncToolbarForView();
 
     const hasFlows = Boolean(graph.flows && graph.flows.length > 0);
@@ -1197,8 +1206,72 @@ export class CanopyMapElement extends HTMLElement {
     this.renderEditorPanel();
   }
 
+  getGraph(): ArchGraphV1 | null {
+    return this.baseGraph ? structuredClone(this.baseGraph) : null;
+  }
+
   getDiff(): ArchDiffV1 | null {
     return this.activeDiff ? structuredClone(this.activeDiff) : null;
+  }
+
+  setActiveFlow(indexOrId: number | string): void {
+    const flows = (this.appliedGraph ?? this.baseGraph)?.flows ?? [];
+    if (flows.length === 0) return;
+    let idx = typeof indexOrId === 'number' ? indexOrId : flows.findIndex((f) => f.id === indexOrId);
+    if (idx < 0 || idx >= flows.length) idx = 0;
+    this.activeFlowIndex = idx;
+    this.activeScenarioId = null;
+    this.activeWaveIndex = 0;
+    this.flowPlaying = false;
+    this.stopFlowLoop();
+    if (this.viewMode === 'flow') this.renderBranchingFlow(true);
+    else if (this.viewMode === 'sequence') this.renderSequenceView();
+  }
+
+  setActiveScenario(scenarioId: string | null): void {
+    const flow = (this.appliedGraph ?? this.baseGraph)?.flows?.[this.activeFlowIndex];
+    const valid = scenarioId && flow?.scenarios?.some((s) => s.id === scenarioId) ? scenarioId : null;
+    this.activeScenarioId = valid;
+    this.activeWaveIndex = 0;
+    if (this.viewMode === 'flow') this.renderBranchingFlow(false);
+    else if (this.viewMode === 'sequence') this.renderSequenceView();
+  }
+
+  setActiveState(indexOrId: number | string): void {
+    const states = (this.appliedGraph ?? this.baseGraph)?.states ?? [];
+    if (states.length === 0) return;
+    let idx = typeof indexOrId === 'number' ? indexOrId : states.findIndex((s) => s.id === indexOrId);
+    if (idx < 0 || idx >= states.length) idx = 0;
+    this.activeStateIndex = idx;
+    if (this.viewMode === 'state') this.renderStateView();
+  }
+
+  async selectNode(nodeId: string): Promise<void> {
+    const unit = (this.appliedGraph ?? this.baseGraph)?.nodes.find((n) => n.id === nodeId);
+    if (!unit) return;
+    if (this.viewMode !== 'architecture') {
+      await this.setView('architecture');
+    }
+    let visible = this.currentSlice?.nodes.some((n) => n.id === nodeId) ?? false;
+    if (!visible) {
+      const containerName = unit.memberships?.[this.groupingMode];
+      if (containerName) {
+        await this.drillIntoContainer(containerName);
+        visible = this.currentSlice?.nodes.some((n) => n.id === nodeId) ?? false;
+      }
+      if (!visible) {
+        await this.focusNeighborhood(nodeId);
+        visible = this.currentSlice?.nodes.some((n) => n.id === nodeId) ?? false;
+      }
+    }
+    if (!visible) return;
+    this.selectedNodeId = nodeId;
+    this.pinnedEdgeId = null;
+    this.pinnedBusId = null;
+    this.applyHighlightClasses();
+    this.focusNodesInViewport([nodeId]);
+    this.renderOutline();
+    this.renderEditorBody();
   }
 
   setExpanded(expanded: boolean): void {
@@ -1298,6 +1371,13 @@ export class CanopyMapElement extends HTMLElement {
   get lastLayout(): LayoutResult | null { return this.currentLayout; }
   get activeSlice(): ArchSliceV1 | null { return this.currentSlice; }
   get activeView(): ActiveViewMode { return this.viewMode; }
+  get activeFlowId(): string | null {
+    return (this.appliedGraph ?? this.baseGraph)?.flows?.[this.activeFlowIndex]?.id ?? null;
+  }
+  get activeScenario(): string | null { return this.activeScenarioId; }
+  get activeStateId(): string | null {
+    return (this.appliedGraph ?? this.baseGraph)?.states?.[this.activeStateIndex]?.id ?? null;
+  }
 
   exportSvg(theme: 'current' | 'print-light' = 'current'): string | null {
     return buildStandaloneSvg(this.svgScene, this, {
@@ -1343,10 +1423,13 @@ export class CanopyMapElement extends HTMLElement {
         const exists = this.appliedGraph?.nodes.some((n) => n.id === focusId && (this.diffMode !== 'to-be' || n.status !== 'removed'));
         if (exists) await this.focusNeighborhood(focusId);
         else await this.loadOverview();
+      } else if (this.activeNavTarget.kind === 'full') {
+        await this.loadFull();
       } else {
         await this.loadOverview();
       }
     } else {
+      this.currentSlice = null;
       await this.renderCommittedView();
     }
   }
@@ -1390,9 +1473,37 @@ export class CanopyMapElement extends HTMLElement {
     }
   }
 
+  async loadFull(): Promise<void> {
+    this.activeNavTarget = { kind: 'full' };
+    this.hubPlateAsGraph = false;
+    this.showOverviewMatrix = false;
+    const { seq } = this.beginNavigation();
+    const mode = this.groupingMode;
+    const includeRemoved = this.diffMode !== 'to-be';
+
+    let slice: ArchSliceV1 | null = null;
+    if (this.provider) {
+      await this.loadOverview();
+      return;
+    }
+    try {
+      const res = await this.callIndexWorker('full', { groupingMode: mode, includeRemoved, diffFocus: false });
+      slice = res.slice;
+    } catch {
+      slice = this.localIndex?.sliceFull({ groupingMode: mode, includeRemoved, diffFocus: false }) ?? null;
+    }
+    if (seq !== this.navSeq || !slice) return;
+    await this.commitArchitectureSlice(slice, seq);
+  }
+
   private isPlumbingFoldActive(): boolean {
     if (this.plumbingFoldOverride !== null) return this.plumbingFoldOverride;
     return this.presetId === 'rails-woods';
+  }
+
+  private isShowExternalsActive(): boolean {
+    if (this.showExternalsOverride !== null) return this.showExternalsOverride;
+    return (this.baseGraph?.nodes.length ?? 0) <= 30;
   }
 
   async setPlumbingFold(enabled: boolean): Promise<void> {
@@ -1405,7 +1516,7 @@ export class CanopyMapElement extends HTMLElement {
   }
 
   async setShowExternals(enabled: boolean): Promise<void> {
-    this.showExternals = enabled;
+    this.showExternalsOverride = enabled;
     if (this.activeNavTarget.kind === 'container') {
       await this.drillIntoContainer(this.activeNavTarget.containerName);
     }
@@ -1529,7 +1640,7 @@ export class CanopyMapElement extends HTMLElement {
     const includeRemoved = this.diffMode !== 'to-be';
     const diffFocus = this.diffMode === 'diff' && this.diffFocus;
     const plumbingFold = this.isPlumbingFoldActive();
-    const showExternals = this.showExternals;
+    const showExternals = this.isShowExternalsActive();
 
     let slice: ArchSliceV1 | null = null;
     if (this.provider && this.currentSlice) {
@@ -1636,8 +1747,17 @@ export class CanopyMapElement extends HTMLElement {
 
   private async renderCommittedView(): Promise<void> {
     if (this.viewMode === 'architecture') {
-      if (this.currentSlice) await this.commitArchitectureSlice(this.currentSlice, this.navSeq);
-      else await this.loadOverview();
+      if (this.currentSlice) {
+        await this.commitArchitectureSlice(this.currentSlice, this.navSeq);
+      } else if (this.activeNavTarget.kind === 'container') {
+        await this.drillIntoContainer(this.activeNavTarget.containerName);
+      } else if (this.activeNavTarget.kind === 'neighborhood') {
+        await this.focusNeighborhood(this.activeNavTarget.nodeId);
+      } else if (this.activeNavTarget.kind === 'full') {
+        await this.loadFull();
+      } else {
+        await this.loadOverview();
+      }
     } else if (this.viewMode === 'flow') {
       this.renderBranchingFlow();
     } else if (this.viewMode === 'sequence') {
@@ -1707,7 +1827,7 @@ export class CanopyMapElement extends HTMLElement {
   }
 
   private subtitleFor(n: SliceNode): string {
-    const extBadge = !this.showExternals && n.facets?.externalCount
+    const extBadge = !this.isShowExternalsActive() && n.facets?.externalCount
       ? ` · ↗${n.facets.externalCount} ext`
       : '';
     if (n.unitCount !== undefined) return `${n.unitCount} ${n.unitCount === 1 ? 'unit' : 'units'}`;
@@ -1780,6 +1900,7 @@ export class CanopyMapElement extends HTMLElement {
     extraClass?: string;
   }): SVGGElement {
     const style = resolveKindStyle(this.presetId, opts.kind);
+    const accentName = style.accentToken.replace(/^--c-/, '');
     const statusCls = opts.status && opts.status !== 'existing' ? ` status-${opts.status}` : '';
     const kindCls = `kind-${opts.kind}`;
     const g = svgEl('g', {
@@ -1791,25 +1912,32 @@ export class CanopyMapElement extends HTMLElement {
     g.appendChild(svgEl('rect', {
       x: 0, y: 0, width: opts.width, height: opts.height, rx: 8, ry: 8,
       'data-kind': opts.kind,
+      ...(style.dashed ? { 'data-dashed': 'true' } : {}),
       class: `card-rect ${kindCls}${statusCls}`
     }));
 
-    g.appendChild(svgEl('rect', {
-      x: 9, y: 9, width: 17, height: 17, 'data-kind': opts.kind, class: `chip-bg ${kindCls}${statusCls}`
+    // Header band: borderless type-sized icon + uppercase kind eyebrow, separated by a divider
+    const headerH = 23;
+    g.appendChild(svgEl('line', {
+      x1: 0.75, y1: headerH, x2: opts.width - 0.75, y2: headerH,
+      class: `card-divider${statusCls}`
     }));
-    const glyphG = svgEl('g', { transform: 'translate(11.5, 11.5)' });
+    const glyphG = svgEl('g', { transform: 'translate(9, 6.2) scale(0.95)' });
     glyphG.appendChild(svgEl('path', {
-      d: GLYPHS[opts.status === 'proposed' ? 'proposed' : style.glyph] ?? GLYPHS.domain!,
+      d: GLYPHS[style.glyph] ?? GLYPHS.domain!,
       'data-kind': opts.kind,
+      'data-accent': accentName,
       class: `chip-glyph ${kindCls}${statusCls}`
     }));
     g.appendChild(glyphG);
 
     const maxChars = Math.max(14, Math.floor((opts.width - 18) / 6.7));
-    g.appendChild(svgEl('text', { x: 31, y: 20.5, class: 't-eyebrow' }, truncateText(opts.eyebrow, maxChars)));
-    g.appendChild(svgEl('text', { x: 10, y: 40, class: 't-title' }, truncateText(opts.title, maxChars)));
+    const maxEyebrowChars = Math.max(10, Math.floor((opts.width - 34) / 6.2));
+    g.appendChild(svgEl('text', { x: 24, y: 15, class: 't-eyebrow' }, truncateText(opts.eyebrow, maxEyebrowChars)));
+    const titleY = opts.sub || (opts.badge && opts.height >= 72) ? 41 : Math.round(headerH + (opts.height - headerH) / 2 + 4.5);
+    g.appendChild(svgEl('text', { x: 10, y: titleY, class: 't-title' }, truncateText(opts.title, maxChars)));
     if (opts.sub) {
-      g.appendChild(svgEl('text', { x: 10, y: 55, class: 't-sub' }, truncateText(opts.sub, maxChars + 4)));
+      g.appendChild(svgEl('text', { x: 10, y: 56, class: 't-sub' }, truncateText(opts.sub, maxChars + 4)));
     }
     if (opts.badge && opts.height >= 72) {
       const bText = truncateText(opts.badge, maxChars + 2);
@@ -2193,6 +2321,12 @@ export class CanopyMapElement extends HTMLElement {
       }
     }
 
+    // Draw transaction boundary boxes behind cards & edges
+    for (const tx of layout.txBoxes) {
+      this.lanesG.appendChild(svgEl('rect', { x: tx.x, y: tx.y, width: tx.width, height: tx.height, rx: 8, class: 'tx-box' }));
+      this.lanesG.appendChild(svgEl('text', { x: tx.x + 8, y: tx.y + 13, class: 'tx-label' }, tx.label));
+    }
+
     // Compute per-node & per-edge wave status (100% readable while paused!)
     const activeNodes = new Set<string>();
     const visitedNodes = new Set<string>();
@@ -2229,13 +2363,23 @@ export class CanopyMapElement extends HTMLElement {
       }));
 
       if (e.label) {
+        const fullMeta = [
+          e.label,
+          e.boundary ? `[${e.boundary}]` : '',
+          e.condition ? `[${e.condition}]` : '',
+          e.attributes ? Object.entries(e.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
+        ].filter(Boolean).join(' · ');
+        g.appendChild(svgEl('title', {}, fullMeta));
         const lbl = truncateText(e.condition ? `${e.label} [${e.condition}]` : e.label, 24);
         const lw = Math.min(136, lbl.length * 5.4 + 12);
         const lg = svgEl('g', {
-          class: `edge-lbl-g${isSkipped ? ' flow-skipped' : (!isActive && !isVisited ? ' dimmed' : '')}`
+          class: `edge-lbl-g${isSkipped ? ' flow-skipped' : (!isActive && !isVisited ? ' dimmed' : '')}`,
+          'data-edge-id': e.spanId
         });
+        lg.appendChild(svgEl('title', {}, fullMeta));
         lg.appendChild(svgEl('rect', { x: e.labelPos.x - lw / 2, y: e.labelPos.y - 8, width: lw, height: 15, rx: 4, class: 'edge-lbl-bg' }));
         lg.appendChild(svgEl('text', { x: e.labelPos.x, y: e.labelPos.y + 3, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, lbl));
+        lg.addEventListener('click', () => this.showNotice(`Step: ${fullMeta}`));
         this.edgeLabelsG.appendChild(lg);
       }
       this.edgesG.appendChild(g);
@@ -2320,20 +2464,47 @@ export class CanopyMapElement extends HTMLElement {
       this.stepDotsEl.appendChild(b);
     });
 
-    // Scenario selector chips (preserve user's zoom/pan!)
-    this.scenarioWrapEl.replaceChildren(h('span', { class: 'search-type' }, 'Scenario:'));
-    const allChip = h('button', { type: 'button', class: 'btn', 'aria-pressed': String(this.activeScenarioId === null) }, 'All possible');
-    allChip.addEventListener('click', () => { this.activeScenarioId = null; this.renderBranchingFlow(false); });
-    this.scenarioWrapEl.appendChild(allChip);
-    for (const sc of evaluated.flow.scenarios ?? []) {
-      const chip = h('button', { type: 'button', class: 'btn', 'aria-pressed': String(this.activeScenarioId === sc.id) }, sc.label);
-      chip.addEventListener('click', () => { this.activeScenarioId = sc.id; this.renderBranchingFlow(false); });
-      this.scenarioWrapEl.appendChild(chip);
-    }
+    this.renderFlowAndScenarioBar(graph, evaluated);
 
     this.showNotice(null);
     this.renderOutline();
     this.renderExportText();
+  }
+
+  private renderFlowAndScenarioBar(graph: ArchGraphV1, evaluated: EvaluatedFlow): void {
+    this.scenarioWrapEl.replaceChildren();
+    const flows = graph.flows ?? [];
+    if (flows.length > 1) {
+      this.scenarioWrapEl.appendChild(h('span', { class: 'search-type' }, 'Flow:'));
+      for (let idx = 0; idx < flows.length; idx++) {
+        const fl = flows[idx]!;
+        const chip = h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            'data-flow-index': String(idx),
+            'aria-pressed': String(idx === this.activeFlowIndex)
+          },
+          fl.title
+        );
+        chip.addEventListener('click', () => this.setActiveFlow(idx));
+        this.scenarioWrapEl.appendChild(chip);
+      }
+    }
+
+    const scenarios = evaluated.flow.scenarios ?? [];
+    if (scenarios.length > 0 || this.viewMode === 'flow') {
+      this.scenarioWrapEl.appendChild(h('span', { class: 'search-type' }, 'Scenario:'));
+      const allChip = h('button', { type: 'button', class: 'btn', 'data-scenario-id': 'all', 'aria-pressed': String(this.activeScenarioId === null) }, 'All possible');
+      allChip.addEventListener('click', () => this.setActiveScenario(null));
+      this.scenarioWrapEl.appendChild(allChip);
+      for (const sc of scenarios) {
+        const chip = h('button', { type: 'button', class: 'btn', 'data-scenario-id': sc.id, 'aria-pressed': String(this.activeScenarioId === sc.id) }, sc.label);
+        chip.addEventListener('click', () => this.setActiveScenario(sc.id));
+        this.scenarioWrapEl.appendChild(chip);
+      }
+    }
   }
 
   private toggleFlowPlay(): void {
@@ -2484,10 +2655,16 @@ export class CanopyMapElement extends HTMLElement {
     const seq = layoutFlowSequence(evaluated, graph);
     this.sceneBounds = { width: seq.width, height: seq.height };
 
+    for (const tx of seq.txBoxes) {
+      this.lanesG.appendChild(svgEl('rect', { x: tx.x, y: tx.y, width: tx.width, height: tx.height, rx: 6, class: 'tx-box' }));
+      this.lanesG.appendChild(svgEl('text', { x: tx.x + 8, y: tx.y + 13, class: 'tx-label' }, tx.label));
+    }
+
     for (const a of seq.actors) {
+      const actorStyle = resolveKindStyle(this.presetId, a.kind);
       this.lanesG.appendChild(svgEl('line', { x1: a.x, y1: a.topY + 54, x2: a.x, y2: a.bottomY, class: 'lifeline' }));
       const card = this.drawCardSvg({
-        id: a.id, x: a.x - a.width / 2, y: a.topY, width: a.width, height: 54, kind: a.kind, eyebrow: a.kind, title: a.label
+        id: a.id, x: a.x - a.width / 2, y: a.topY, width: a.width, height: 54, kind: a.kind, eyebrow: actorStyle.label, title: a.label
       });
       card.appendChild(svgEl('title', {}, `Click to inspect ${a.label}`));
       card.addEventListener('click', () => {
@@ -2510,22 +2687,33 @@ export class CanopyMapElement extends HTMLElement {
 
       const tags = [m.condition ? `[${m.condition}]` : '', m.repeat ?? ''].filter(Boolean).join(' ');
       const text = `${m.seq}. ${m.label}${tags ? ` ${tags}` : ''}`;
+      const fullMeta = [
+        text,
+        m.boundary ? `[${m.boundary}]` : '',
+        m.attributes ? Object.entries(m.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
+      ].filter(Boolean).join(' · ');
       const lx = m.fromX === m.toX ? m.fromX + 95 : Math.round((m.fromX + m.toX) / 2);
       const lw = Math.min(200, text.length * 5.7 + 14);
-      const lg = svgEl('g', { class: 'edge-lbl-g' });
+      const lg = svgEl('g', { class: 'edge-lbl-g', 'data-edge-id': m.spanId });
+      lg.appendChild(svgEl('title', {}, fullMeta));
       lg.appendChild(svgEl('rect', { x: lx - lw / 2, y: m.y - 20, width: lw, height: 15, rx: 4, class: 'edge-lbl-bg' }));
       lg.appendChild(svgEl('text', { x: lx, y: m.y - 9, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, truncateText(text, 34)));
+      lg.addEventListener('click', () => this.showNotice(`Step: ${fullMeta}`));
       g.appendChild(lg);
       this.edgesG.appendChild(g);
     }
 
     this.fitToViewport();
-    this.crumbEl.replaceChildren(h('strong', {}, `Sequence: ${evaluated.flow.title}`));
+    this.crumbEl.replaceChildren(
+      h('strong', {}, `Sequence: ${evaluated.flow.title}`),
+      ...(this.activeScenarioId ? [h('span', { class: 'hud-sep' }, '·'), h('span', { class: 'hud-chunk' }, evaluated.scenarioLabel)] : [])
+    );
     const cAct = h('span', { class: 'hud-chunk' });
     cAct.append(h('strong', {}, String(seq.actors.length)), h('span', {}, 'actors'));
     const cSpans = h('span', { class: 'hud-chunk' });
     cSpans.append(h('strong', {}, String(seq.messages.length)), h('span', {}, 'spans'));
     this.statsEl.replaceChildren(cAct, h('span', { class: 'hud-sep' }, '·'), cSpans);
+    this.renderFlowAndScenarioBar(graph, evaluated);
     this.showNotice(null);
     this.renderOutline();
     this.renderExportText();
@@ -2574,6 +2762,17 @@ export class CanopyMapElement extends HTMLElement {
     this.fitToViewport();
     this.crumbEl.replaceChildren(h('strong', {}, `State: ${st.ownerLabel}.${st.field}`));
     this.statsEl.replaceChildren(h('strong', {}, String(st.states.length)), h('span', {}, ' states · '), h('strong', {}, String(st.transitions.length)), h('span', {}, ' transitions'));
+    this.scenarioWrapEl.replaceChildren();
+    const states = graph.states ?? [];
+    if (states.length > 1) {
+      this.scenarioWrapEl.appendChild(h('span', { class: 'search-type' }, 'State:'));
+      for (let idx = 0; idx < states.length; idx++) {
+        const s = states[idx]!;
+        const chip = h('button', { type: 'button', class: 'btn', 'aria-pressed': String(idx === this.activeStateIndex) }, s.field);
+        chip.addEventListener('click', () => this.setActiveState(idx));
+        this.scenarioWrapEl.appendChild(chip);
+      }
+    }
     this.showNotice(st.transitionsKnown ? null : 'Enum values listed — transition edges are unknown from static analysis.');
     this.renderOutline();
     this.renderExportText();
@@ -2837,7 +3036,10 @@ export class CanopyMapElement extends HTMLElement {
   private formatScopeLabel(slice: ArchSliceV1): string {
     if (slice.scopeContainerId) {
       const match = /^syn:grp:[^:]+:(.+)$/.exec(slice.scopeContainerId);
-      return match ? match[1]! : slice.scopeContainerId;
+      if (match) {
+        try { return decodeURIComponent(match[1]!); } catch { return match[1]!; }
+      }
+      return slice.scopeContainerId;
     }
     if (slice.focusNodeId) {
       return this.appliedGraph?.nodes.find((n) => n.id === slice.focusNodeId)?.label ?? slice.viewKind;
@@ -2861,6 +3063,18 @@ export class CanopyMapElement extends HTMLElement {
         );
         matrixBtn.addEventListener('click', () => void this.setOverviewMatrixMode(!this.showOverviewMatrix));
         this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), matrixBtn);
+        if ((this.appliedGraph?.nodes.length ?? 0) <= 60) {
+          const allBtn = h('button', { type: 'button', class: 'crumb-pill', 'data-action': 'show-full' }, 'All nodes');
+          allBtn.addEventListener('click', () => void this.loadFull());
+          this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), allBtn);
+        }
+      }
+    } else if (slice.viewKind === 'full') {
+      this.crumbEl.replaceChildren(h('strong', {}, `Architecture (${slice.nodes.length} units)`));
+      if (!this.provider) {
+        const grpBtn = h('button', { type: 'button', class: 'crumb-pill', 'data-action': 'show-grouped' }, 'Grouped overview');
+        grpBtn.addEventListener('click', () => void this.loadOverview());
+        this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), grpBtn);
       }
     } else {
       const backBtn = h('button', { type: 'button' }, '← Overview');
@@ -2919,21 +3133,22 @@ export class CanopyMapElement extends HTMLElement {
       const shownExt = slice.viewKind === 'container'
         ? slice.nodes.filter((n) => n.synthetic && n.id.startsWith('syn:grp:')).length
         : 0;
-      if (!this.provider && slice.viewKind === 'container' && (hiddenExt > 0 || (this.showExternals && shownExt > 0))) {
+      const showExt = this.isShowExternalsActive();
+      if (!this.provider && slice.viewKind === 'container' && (hiddenExt > 0 || (showExt && shownExt > 0))) {
         const extBtn = h(
           'button',
           {
             type: 'button',
             class: 'crumb-pill',
             'data-action': 'toggle-externals',
-            'aria-pressed': String(this.showExternals),
-            title: this.showExternals
+            'aria-pressed': String(showExt),
+            title: showExt
               ? 'Hide non-diff external domain proxies to focus on internal architecture'
               : `Show ${hiddenExt} external domain ${hiddenExt === 1 ? 'dependency' : 'dependencies'} linked to this container`
           },
-          this.showExternals ? 'Hide externals' : `Externals (${hiddenExt} hidden)`
+          showExt ? 'Hide externals' : `Externals (${hiddenExt} hidden)`
         );
-        extBtn.addEventListener('click', () => void this.setShowExternals(!this.showExternals));
+        extBtn.addEventListener('click', () => void this.setShowExternals(!showExt));
         this.crumbEl.append(h('span', { class: 'hud-sep' }, '·'), extBtn);
       }
       if (slice.hubPlate) {
@@ -3636,7 +3851,7 @@ export class CanopyMapElement extends HTMLElement {
     if (this.viewMode === 'flow' || this.viewMode === 'sequence') {
       const flow = graph?.flows?.[this.activeFlowIndex];
       if (flow && graph) {
-        const res = toMermaidSequence(flow, graph);
+        const res = toMermaidSequence(flow, graph, undefined, this.activeScenarioId);
         this.exportPreEl.textContent = res.ok
           ? (this.exportFormat === 'markdown' ? `### ${flow.title}\n\n\`\`\`mermaid\n${res.mermaid}\n\`\`\`` : res.mermaid)
           : `REFUSED: ${res.refusalReason}`;

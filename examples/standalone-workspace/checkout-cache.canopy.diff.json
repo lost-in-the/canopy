@@ -1,0 +1,29 @@
+{
+  "$schema": "canopy.diff.author.v1",
+  "target": "checkout-fulfillment.canopy.json",
+  "title": "Introduce Inventory Reservation Cache",
+  "author": { "type": "agent", "name": "canopy-example" },
+  "operations": [
+    {
+      "op": "add_node",
+      "key": "inv-cache",
+      "label": "Inventory Cache",
+      "kind": "cache",
+      "group": "Checkout Domain",
+      "badges": ["Redis / Dragonfly"],
+      "rationale": "Offload hot SKU availability checks from primary Postgres."
+    },
+    {
+      "op": "add_edge",
+      "from": "checkout-api",
+      "to": "inv-cache",
+      "via": "GET/SET stock",
+      "rationale": "Check reserved counts before opening order transaction."
+    },
+    {
+      "op": "add_note",
+      "target": "inv-cache",
+      "text": "30s TTL with write-through invalidation on order commit."
+    }
+  ]
+}

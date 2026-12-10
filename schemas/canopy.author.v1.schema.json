@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lost-in-the.github.io/canopy/schemas/canopy.author.v1.schema.json",
+  "title": "Canopy Agent Authoring Graph Shorthand v1",
+  "type": "object",
+  "required": ["nodes"],
+  "properties": {
+    "$schema": { "const": "canopy.author.v1" },
+    "title": { "type": "string" },
+    "description": { "type": "string" },
+    "generation": { "type": "string", "minLength": 1 },
+    "preset": { "type": "string", "minLength": 1 },
+    "view": { "enum": ["auto", "flat", "grouped"] },
+    "tags": { "type": "array", "items": { "type": "string" } },
+    "groups": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    },
+    "annotations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["body"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "body": { "type": "string", "minLength": 1 },
+          "target": { "type": "string" },
+          "kind": { "enum": ["note", "decision", "warning"] }
+        }
+      }
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "key": { "type": "string", "minLength": 1 },
+          "identifier": { "type": "string", "minLength": 1 },
+          "id": { "type": "string", "minLength": 1 },
+          "label": { "type": "string" },
+          "kind": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "minLength": 1 },
+          "group": { "type": "string" },
+          "package": { "type": "string" },
+          "namespace": { "type": "string" },
+          "environment": { "type": "string" },
+          "layer": { "type": "string" },
+          "filePath": { "type": ["string", "null"] },
+          "status": { "enum": ["existing", "proposed", "modified", "removed"] },
+          "badges": { "type": "array", "items": { "type": "string" } },
+          "summary": { "type": "string" },
+          "fields": { "type": "array", "items": { "type": "string" } },
+          "details": { "type": "object" },
+          "metrics": { "type": "object" }
+        }
+      }
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["from", "to"],
+        "properties": {
+          "key": { "type": "string" },
+          "from": { "type": "string", "minLength": 1 },
+          "to": { "type": "string", "minLength": 1 },
+          "via": { "type": "string" },
+          "label": { "type": "string" },
+          "kind": { "type": "string" },
+          "async": { "type": "boolean" },
+          "evidence": { "enum": ["static", "inferred", "runtime", "declared"] },
+          "status": { "enum": ["existing", "proposed", "modified", "removed"] }
+        }
+      }
+    },
+    "flows": { "type": "array", "items": { "type": "object" } },
+    "states": { "type": "array", "items": { "type": "object" } }
+  }
+}

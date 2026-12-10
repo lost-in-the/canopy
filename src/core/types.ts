@@ -3,7 +3,16 @@
 export type EvidenceKind = 'static' | 'inferred' | 'runtime' | 'declared';
 export type GroupingMode = 'domainCluster' | 'package' | 'namespace';
 export type NodeStatus = 'existing' | 'proposed' | 'modified' | 'removed';
-export type SliceViewKind = 'overview' | 'container' | 'neighborhood' | 'path' | 'flow' | 'sequence' | 'state';
+export type SliceViewKind = 'overview' | 'full' | 'container' | 'neighborhood' | 'path' | 'flow' | 'sequence' | 'state';
+export type DefaultArchitectureView = 'auto' | 'flat' | 'grouped';
+
+export interface ArchAnnotation {
+  id: string;
+  title?: string;
+  body: string;
+  targetId?: string;
+  kind?: 'note' | 'decision' | 'warning';
+}
 
 export interface NodeMemberships {
   domainCluster?: string | null;
@@ -111,14 +120,19 @@ export interface ArchGraphV1 {
   preset: string;
   meta?: {
     title?: string;
+    description?: string;
     source?: string;
     generatedAt?: string;
     totalUnits?: number;
+    tags?: string[];
+    defaultView?: DefaultArchitectureView;
+    groups?: Record<string, string>;
   };
   nodes: ArchNode[];
   edges: ArchEdge[];
   flows?: ArchFlow[];
   states?: ArchStateMachine[];
+  annotations?: ArchAnnotation[];
 }
 
 // ---------- arch.slice.v1 ----------
@@ -381,7 +395,7 @@ export interface ArchLayoutV1 {
 export interface NodeKindStyle {
   id: string;
   label: string;
-  glyph: 'domain' | 'controller' | 'service' | 'model' | 'job' | 'external' | 'queue' | 'proposed' | 'tail';
+  glyph: 'person' | 'domain' | 'controller' | 'service' | 'model' | 'job' | 'external' | 'queue' | 'proposed' | 'tail';
   accentToken: string;
   dashed?: boolean;
 }

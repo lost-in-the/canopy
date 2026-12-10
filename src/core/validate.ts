@@ -1,4 +1,5 @@
 import { isSyntheticId } from './ids.ts';
+import { hasPreset, isKnownNodeKind } from './presets.ts';
 import type { ArchDiffV1, ArchGraphV1, ArchLayoutV1, ArchSliceV1, SliceViewKind } from './types.ts';
 
 export interface ValidationIssue {
@@ -9,11 +10,14 @@ export interface ValidationIssue {
 export interface ValidationResult {
   valid: boolean;
   issues: ValidationIssue[];
+  warnings?: ValidationIssue[];
 }
 
 const VALID_VIEW_KINDS = new Set<SliceViewKind>([
-  'overview', 'container', 'neighborhood', 'path', 'flow', 'sequence', 'state'
+  'overview', 'full', 'container', 'neighborhood', 'path', 'flow', 'sequence', 'state'
 ]);
+const VALID_SPAN_KINDS = new Set(['call', 'enqueue', 'consume', 'external']);
+const VALID_SPAN_FRAGMENTS = new Set(['seq', 'par', 'alt', 'opt', 'loop']);
 
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -117,6 +121,15 @@ export function validateGraph(input: unknown): ValidationResult {
         if (typeof sp.to !== 'string' || !nodeIds.has(sp.to)) {
           issues.push({ path: `$.flows[${fIdx}].spans[${sIdx}].to`, message: `dangling span to "${String(sp.to)}"` });
         }
+        if (typeof sp.kind !== 'string' || !VALID_SPAN_KINDS.has(sp.kind)) {
+          issues.push({ path: `$.flows[${fIdx}].spans[${sIdx}].kind`, message: `invalid span kind "${String(sp.kind)}" (expected call | enqueue | consume | external)` });
+        }
+        if (sp.branch !== undefined && typeof sp.branch !== 'string') {
+          issues.push({ path: `$.flows[${fIdx}].spans[${sIdx}].branch`, message: 'span branch must be a string' });
+        }
+        if (sp.fragment !== undefined && (typeof sp.fragment !== 'string' || !VALID_SPAN_FRAGMENTS.has(sp.fragment))) {
+          issues.push({ path: `$.flows[${fIdx}].spans[${sIdx}].fragment`, message: `invalid span fragment "${String(sp.fragment)}" (expected seq | par | alt | opt | loop)` });
+        }
         if (typeof sp.order !== 'number' || !Number.isFinite(sp.order)) {
           issues.push({ path: `$.flows[${fIdx}].spans[${sIdx}].order`, message: 'span order must be a number' });
         } else {
@@ -127,6 +140,24 @@ export function validateGraph(input: unknown): ValidationResult {
           orderKeys.add(okKey);
         }
       });
+
+      // Validate scenarios[] shape
+      if (flow.scenarios !== undefined) {
+        if (!Array.isArray(flow.scenarios)) {
+          issues.push({ path: `$.flows[${fIdx}].scenarios`, message: 'flow.scenarios must be an array' });
+        } else {
+          for (let scIdx = 0; scIdx < flow.scenarios.length; scIdx++) {
+            const sc = flow.scenarios[scIdx];
+            if (!isObject(sc) || typeof sc.id !== 'string' || !sc.id) {
+              issues.push({ path: `$.flows[${fIdx}].scenarios[${scIdx}].id`, message: 'scenario id is required' });
+              continue;
+            }
+            if (!isObject(sc.conditions)) {
+              issues.push({ path: `$.flows[${fIdx}].scenarios[${scIdx}].conditions`, message: 'scenario.conditions must be an object map of { conditionName: boolean | string }' });
+            }
+          }
+        }
+      }
 
       // Validate parent refs, link refs, and detect parentId cycles
       flow.spans.forEach((sp, sIdx) => {
@@ -201,7 +232,196 @@ export function validateGraph(input: unknown): ValidationResult {
     });
   }
 
-  return { valid: issues.length === 0, issues };
+  if (graph.annotations !== undefined && !Array.isArray(graph.annotations)) {
+    issues.push({ path: '$.annotations', message: 'annotations must be an array' });
+  } else if (Array.isArray(graph.annotations)) {
+    const annIds = new Set<string>();
+    for (let idx = 0; idx < graph.annotations.length; idx++) {
+      const ann = graph.annotations[idx];
+      if (!isObject(ann)) {
+        issues.push({ path: `$.annotations[${idx}]`, message: 'annotation must be an object' });
+        continue;
+      }
+      if (typeof ann.id !== 'string' || !ann.id) {
+        issues.push({ path: `$.annotations[${idx}].id`, message: 'annotation id is required' });
+      } else if (annIds.has(ann.id)) {
+        issues.push({ path: `$.annotations[${idx}].id`, message: `duplicate annotation id "${ann.id}"` });
+      } else {
+        annIds.add(ann.id);
+      }
+      if (typeof ann.body !== 'string' || !ann.body) {
+        issues.push({ path: `$.annotations[${idx}].body`, message: 'annotation body is required' });
+      }
+      if (ann.targetId !== undefined && (typeof ann.targetId !== 'string' || !nodeIds.has(ann.targetId))) {
+        issues.push({ path: `$.annotations[${idx}].targetId`, message: `dangling annotation targetId "${String(ann.targetId)}"` });
+      }
+    }
+  }
+
+  const warnings = collectGraphWarnings(graph);
+  return warnings.length > 0 ? { valid: issues.length === 0, issues, warnings } : { valid: issues.length === 0, issues };
+}
+
+/**
+ * Non-fatal authoring & consistency warnings for a graph:
+ * - Unrecognized preset (would silently fall back to `rails-woods`)
+ * - Unknown node `type` for the declared preset
+ * - Case-insensitive `domainCluster` collisions (e.g. `"shipping"` vs `"Shipping"`)
+ */
+export function collectGraphWarnings(graph: ArchGraphV1): ValidationIssue[] {
+  const warnings: ValidationIssue[] = [];
+  if (typeof graph.preset === 'string' && graph.preset.length > 0 && !hasPreset(graph.preset)) {
+    warnings.push({
+      path: '$.preset',
+      message: `unrecognized preset "${graph.preset}" (will fall back to "rails-woods"; known presets include "c4", "rails-woods")`
+    });
+  }
+
+  const clusterCanonical = new Map<string, string>();
+  const unknownTypes = new Set<string>();
+  for (let idx = 0; idx < graph.nodes.length; idx++) {
+    const n = graph.nodes[idx];
+    if (!n) continue;
+    if (hasPreset(graph.preset) && typeof n.type === 'string' && n.type && !isKnownNodeKind(graph.preset, n.type) && !unknownTypes.has(n.type)) {
+      unknownTypes.add(n.type);
+      warnings.push({
+        path: `$.nodes[${idx}].type`,
+        message: `unknown node kind "${n.type}" for preset "${graph.preset}" (will render with default kind)`
+      });
+    }
+    const dc = n.memberships?.domainCluster;
+    if (typeof dc === 'string' && dc.length > 0) {
+      const lower = dc.toLowerCase();
+      const prev = clusterCanonical.get(lower);
+      if (prev && prev !== dc) {
+        warnings.push({
+          path: `$.nodes[${idx}].memberships.domainCluster`,
+          message: `domainCluster "${dc}" differs only in case from "${prev}" and will create a duplicate container`
+        });
+      } else if (!prev) {
+        clusterCanonical.set(lower, dc);
+      }
+    }
+  }
+
+  const ALLOWED_SPAN_KEYS = new Set([
+    'id', 'parentId', 'order', 'from', 'to', 'kind', 'label', 'boundary',
+    'triggerPhase', 'fragment', 'condition', 'branch', 'links', 'repeat',
+    'scenarioIds', 'startMs', 'durationMs', 'attributes', 'evidence'
+  ]);
+  const SPAN_KEY_HINTS: Record<string, string> = {
+    scenarioId: 'scenarioIds',
+    guard: 'condition',
+    branches: 'branch',
+    spanIds: 'scenarioIds',
+    activeBranches: 'scenarioIds'
+  };
+  const ALLOWED_SCENARIO_KEYS = new Set(['id', 'label', 'conditions']);
+  const SCENARIO_KEY_HINTS: Record<string, string> = {
+    branches: 'conditions',
+    spanIds: 'conditions',
+    activeBranches: 'conditions',
+    guards: 'conditions'
+  };
+
+  for (let fIdx = 0; fIdx < (graph.flows ?? []).length; fIdx++) {
+    const flow = graph.flows![fIdx];
+    if (!flow) continue;
+    const knownConds = new Set<string>();
+    if (Array.isArray(flow.scenarios)) {
+      for (let scIdx = 0; scIdx < flow.scenarios.length; scIdx++) {
+        const sc = flow.scenarios[scIdx];
+        if (!isObject(sc)) continue;
+        for (const k of Object.keys(sc)) {
+          if (!ALLOWED_SCENARIO_KEYS.has(k)) {
+            const hint = SCENARIO_KEY_HINTS[k];
+            warnings.push({
+              path: `$.flows[${fIdx}].scenarios[${scIdx}].${k}`,
+              message: hint
+                ? `unrecognized scenario property "${k}" (did you mean "${hint}"?)`
+                : `unrecognized scenario property "${k}" (ignored)`
+            });
+          }
+        }
+        if (isObject(sc.conditions)) {
+          for (const k of Object.keys(sc.conditions)) knownConds.add(k);
+        }
+      }
+    }
+    for (let sIdx = 0; sIdx < (flow.spans ?? []).length; sIdx++) {
+      const sp = flow.spans[sIdx];
+      if (!isObject(sp)) continue;
+      for (const k of Object.keys(sp)) {
+        if (!ALLOWED_SPAN_KEYS.has(k)) {
+          const hint = SPAN_KEY_HINTS[k];
+          warnings.push({
+            path: `$.flows[${fIdx}].spans[${sIdx}].${k}`,
+            message: hint
+              ? `unrecognized span property "${k}" (did you mean "${hint}"?)`
+              : `unrecognized span property "${k}" (ignored)`
+          });
+        }
+      }
+      if (Array.isArray(flow.scenarios) && flow.scenarios.length > 0 && sp.condition && !knownConds.has(sp.condition)) {
+        warnings.push({
+          path: `$.flows[${fIdx}].spans[${sIdx}].condition`,
+          message: `span condition "${sp.condition}" is not defined in any scenario.conditions (scenarios will not filter this span)`
+        });
+      }
+    }
+  }
+
+  return warnings;
+}
+
+/**
+ * Checks a diff against an optional base graph for non-fatal consistency warnings
+ * (e.g. case-insensitive `domainCluster` typos creating duplicate containers).
+ */
+export function collectDiffWarnings(diff: ArchDiffV1, baseGraph?: ArchGraphV1 | null): ValidationIssue[] {
+  const warnings: ValidationIssue[] = [];
+  const clusterCanonical = new Map<string, string>();
+  if (baseGraph) {
+    for (const n of baseGraph.nodes) {
+      const dc = n.memberships?.domainCluster;
+      if (typeof dc === 'string' && dc.length > 0) {
+        const lower = dc.toLowerCase();
+        if (!clusterCanonical.has(lower)) clusterCanonical.set(lower, dc);
+      }
+    }
+  }
+
+  const checkCluster = (path: string, dc: string | null | undefined) => {
+    if (typeof dc !== 'string' || dc.length === 0) return;
+    const lower = dc.toLowerCase();
+    const prev = clusterCanonical.get(lower);
+    if (prev && prev !== dc) {
+      warnings.push({
+        path,
+        message: `domainCluster "${dc}" differs only in case from existing cluster "${prev}" and will create a duplicate container`
+      });
+    } else if (!prev) {
+      clusterCanonical.set(lower, dc);
+    }
+  };
+
+  for (let idx = 0; idx < diff.operations.length; idx++) {
+    const op = diff.operations[idx];
+    if (!op) continue;
+    if (op.op === 'add_node') {
+      checkCluster(`$.operations[${idx}].node.memberships.domainCluster`, op.node?.memberships?.domainCluster);
+    } else if (op.op === 'move_node' && op.groupingMode === 'domainCluster') {
+      checkCluster(`$.operations[${idx}].newParentGroup`, op.newParentGroup);
+    } else if (op.op === 'split_node') {
+      for (let j = 0; j < (op.into?.length ?? 0); j++) {
+        checkCluster(`$.operations[${idx}].into[${j}].memberships.domainCluster`, op.into[j]?.memberships?.domainCluster);
+      }
+    } else if (op.op === 'merge_nodes') {
+      checkCluster(`$.operations[${idx}].into.memberships.domainCluster`, op.into?.memberships?.domainCluster);
+    }
+  }
+
+  return warnings;
 }
 
 export function validateDiff(input: unknown): ValidationResult {

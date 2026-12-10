@@ -83,6 +83,19 @@ self.onmessage = (ev: MessageEvent) => {
         break;
       }
 
+      case 'full': {
+        const idx = ensureIndex();
+        const slice = idx.sliceFull({
+          groupingMode: payload.groupingMode as GroupingMode,
+          maxNodes: payload.maxNodes,
+          maxEdges: payload.maxEdges,
+          includeRemoved: payload.includeRemoved,
+          diffFocus: payload.diffFocus
+        });
+        self.postMessage({ reqId, ok: true, result: { slice, notes: diffNotes } });
+        break;
+      }
+
       case 'container': {
         const idx = ensureIndex();
         const slice = idx.sliceContainer({

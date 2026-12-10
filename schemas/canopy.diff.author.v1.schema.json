@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lost-in-the.github.io/canopy/schemas/canopy.diff.author.v1.schema.json",
+  "title": "Canopy Agent Authoring Proposal Diff Shorthand v1",
+  "type": "object",
+  "required": ["title", "operations"],
+  "properties": {
+    "$schema": { "const": "canopy.diff.author.v1" },
+    "target": { "type": "string" },
+    "baseGeneration": { "type": "string" },
+    "title": { "type": "string", "minLength": 1 },
+    "author": {
+      "type": "object",
+      "properties": {
+        "type": { "enum": ["human", "agent"] },
+        "name": { "type": "string" }
+      }
+    },
+    "createdAt": { "type": "string" },
+    "operations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["op"],
+        "properties": {
+          "opId": { "type": "string" },
+          "op": {
+            "enum": [
+              "add_node",
+              "update_node",
+              "remove_node",
+              "move_node",
+              "add_edge",
+              "remove_edge",
+              "rewire_edge",
+              "split_node",
+              "merge_nodes",
+              "add_note"
+            ]
+          },
+          "rationale": { "type": "string" }
+        }
+      }
+    }
+  }
+}

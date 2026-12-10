@@ -1,62 +1,15 @@
 import { resolveKindStyle } from '../core/presets.ts';
+import {
+  PRINT_LIGHT_PALETTE,
+  resolveToken,
+  stripIllegalXmlChars,
+  type ResolvedPalette
+} from '../core/svg-palette.ts';
+
+export type { ResolvedPalette };
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const MAX_PNG_DIM = 4096;
-
-export interface ResolvedPalette {
-  bg: string;
-  panel: string;
-  surface: string;
-  bright: string;
-  text: string;
-  mut: string;
-  dim: string;
-  rule: string;
-  rule2: string;
-  select: string;
-  link: string;
-  fresh: string;
-  mod: string;
-  hot: string;
-  risk: string;
-}
-
-const PRINT_LIGHT_PALETTE: ResolvedPalette = {
-  bg: '#FFFFFF',
-  panel: '#F8F9FA',
-  surface: '#EEF0F2',
-  bright: '#141317',
-  text: '#222126',
-  mut: '#5C6675',
-  dim: '#646E7B',
-  rule: '#D0D5DD',
-  rule2: '#98A2B3',
-  select: '#7E4384',
-  link: '#3B5F8A',
-  fresh: '#2F6E61',
-  mod: '#8A5D00',
-  hot: '#A74D1A',
-  risk: '#C0392B'
-};
-
-function stripIllegalXmlChars(str: string): string {
-  let out = '';
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    if (
-      (code >= 0x00 && code <= 0x08) ||
-      code === 0x0b ||
-      code === 0x0c ||
-      (code >= 0x0e && code <= 0x1f) ||
-      code === 0xfffe ||
-      code === 0xffff
-    ) {
-      continue;
-    }
-    out += str[i];
-  }
-  return out;
-}
 
 function readHostPalette(host: HTMLElement): ResolvedPalette {
   const cs = getComputedStyle(host);
@@ -78,19 +31,6 @@ function readHostPalette(host: HTMLElement): ResolvedPalette {
     hot: v('--c-hot', '#EF8A3C'),
     risk: v('--c-risk', '#EE665F')
   };
-}
-
-function resolveToken(token: string, p: ResolvedPalette): string {
-  switch (token) {
-    case '--c-link': return p.link;
-    case '--c-select': return p.select;
-    case '--c-fresh': return p.fresh;
-    case '--c-mod': return p.mod;
-    case '--c-hot': return p.hot;
-    case '--c-risk': return p.risk;
-    case '--c-mut': return p.mut;
-    default: return p.rule2;
-  }
 }
 
 function accentForElement(el: Element, presetId: string, p: ResolvedPalette): string {
@@ -157,31 +97,75 @@ export function buildStandaloneSvg(
     el.setAttribute('stroke', palette.rule);
     el.setAttribute('stroke-dasharray', '2 3');
   }
+  for (const el of clone.querySelectorAll('.lifeline')) {
+    el.setAttribute('stroke', palette.rule2);
+    el.setAttribute('stroke-width', '1.2');
+    el.setAttribute('stroke-dasharray', '4 4');
+  }
+  for (const el of clone.querySelectorAll('.tx-box')) {
+    el.setAttribute('fill', palette.mod);
+    el.setAttribute('fill-opacity', '0.09');
+    el.setAttribute('stroke', palette.mod);
+    el.setAttribute('stroke-width', '1.2');
+    el.setAttribute('stroke-dasharray', '5 3');
+  }
+  for (const el of clone.querySelectorAll('.tx-label')) {
+    el.setAttribute('fill', palette.mod);
+    el.setAttribute('font-family', 'ui-monospace, monospace');
+    el.setAttribute('font-size', '9');
+    el.setAttribute('font-weight', '700');
+  }
+  for (const el of clone.querySelectorAll('.t-lane-sub')) {
+    el.setAttribute('fill', palette.dim);
+    el.setAttribute('font-family', 'ui-monospace, monospace');
+    el.setAttribute('font-size', '8.4');
+  }
+  for (const el of clone.querySelectorAll('.node-g.diff-bg')) {
+    el.setAttribute('opacity', '0.62');
+  }
+  for (const el of clone.querySelectorAll('.edge-g.diff-bg')) {
+    el.setAttribute('opacity', '0.34');
+  }
+  for (const el of clone.querySelectorAll('.edge-lbl-g.diff-bg')) {
+    el.setAttribute('opacity', '0.38');
+  }
+  for (const el of clone.querySelectorAll('.node-g.flow-skipped, .edge-g.flow-skipped, .edge-lbl-g.flow-skipped')) {
+    el.setAttribute('opacity', '0.45');
+  }
 
   for (const el of clone.querySelectorAll('.card-rect')) {
     const isChromatic =
       el.classList.contains('status-proposed') ||
       el.classList.contains('status-modified') ||
       el.classList.contains('status-removed');
-    const stroke = isChromatic ? accentForElement(el, presetId, palette) : palette.rule;
+    const stroke = isChromatic ? accentForElement(el, presetId, palette) : palette.rule2;
     el.setAttribute('fill', el.classList.contains('kind-tail') ? palette.surface : palette.bg);
     el.setAttribute('stroke', stroke);
-    el.setAttribute('stroke-width', el.classList.contains('status-proposed') ? '1.85' : '1.25');
-    if (el.classList.contains('kind-external') || el.classList.contains('status-proposed') || el.classList.contains('status-removed')) {
+    el.setAttribute('stroke-width', el.classList.contains('status-proposed') || el.classList.contains('status-modified') ? '1.85' : '1.25');
+    if (el.getAttribute('data-dashed') === 'true' || el.classList.contains('kind-external') || el.classList.contains('status-proposed') || el.classList.contains('status-removed')) {
       el.setAttribute('stroke-dasharray', '4 3');
     }
   }
 
-  for (const el of clone.querySelectorAll('.chip-bg')) {
-    el.setAttribute('fill', palette.surface);
-    el.setAttribute('stroke', accentForElement(el, presetId, palette));
+  for (const el of clone.querySelectorAll('.card-divider')) {
+    const stroke = el.classList.contains('status-proposed')
+      ? palette.fresh
+      : el.classList.contains('status-modified')
+        ? palette.mod
+        : el.classList.contains('status-removed')
+          ? palette.risk
+          : palette.rule;
+    el.setAttribute('stroke', stroke);
     el.setAttribute('stroke-width', '1');
+    if (el.classList.contains('status-proposed') || el.classList.contains('status-modified') || el.classList.contains('status-removed')) {
+      el.setAttribute('stroke-opacity', '0.5');
+    }
   }
 
   for (const el of clone.querySelectorAll('.chip-glyph')) {
     el.setAttribute('fill', 'none');
     el.setAttribute('stroke', accentForElement(el, presetId, palette));
-    el.setAttribute('stroke-width', '1.4');
+    el.setAttribute('stroke-width', '1.45');
     el.setAttribute('stroke-linecap', 'round');
     el.setAttribute('stroke-linejoin', 'round');
   }

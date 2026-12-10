@@ -12,9 +12,13 @@
       "type": "object",
       "properties": {
         "title": { "type": "string" },
+        "description": { "type": "string" },
         "source": { "type": "string" },
         "generatedAt": { "type": "string", "format": "date-time" },
-        "totalUnits": { "type": "integer", "minimum": 0 }
+        "totalUnits": { "type": "integer", "minimum": 0 },
+        "tags": { "type": "array", "items": { "type": "string" } },
+        "defaultView": { "enum": ["auto", "flat", "grouped"] },
+        "groups": { "type": "object", "additionalProperties": { "type": "string" } }
       }
     },
     "nodes": {
@@ -30,6 +34,9 @@
           "layer": { "type": "string" },
           "filePath": { "type": ["string", "null"] },
           "status": { "enum": ["existing", "proposed", "modified", "removed"] },
+          "badges": { "type": "array", "items": { "type": "string" } },
+          "metrics": { "type": "object" },
+          "details": { "type": "object" },
           "memberships": {
             "type": "object",
             "properties": {
@@ -52,9 +59,27 @@
           "source": { "type": "string" },
           "target": { "type": "string" },
           "via": { "type": "string" },
+          "kind": { "type": "string" },
+          "label": { "type": "string" },
           "async": { "type": "boolean" },
           "evidence": { "enum": ["static", "inferred", "runtime", "declared"] },
           "status": { "enum": ["existing", "proposed", "modified", "removed"] }
+        }
+      }
+    },
+    "flows": { "type": "array", "items": { "type": "object" } },
+    "states": { "type": "array", "items": { "type": "object" } },
+    "annotations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "body"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "title": { "type": "string" },
+          "body": { "type": "string", "minLength": 1 },
+          "targetId": { "type": "string" },
+          "kind": { "enum": ["note", "decision", "warning"] }
         }
       }
     }

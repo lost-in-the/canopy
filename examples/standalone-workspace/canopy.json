@@ -1,0 +1,14 @@
+{
+  "$schema": "canopy.workspace.v1",
+  "title": "Canopy Standalone Example Workspace",
+  "description": "Reference standalone architecture workspace demonstrating agent-authored C4 maps, multi-flow branching swimlanes, sequence diagrams, state machines, annotations, and proposal diffs without woods-map.",
+  "defaultTheme": "dark",
+  "maps": [
+    {
+      "file": "checkout-fulfillment.canopy.json",
+      "slug": "checkout-fulfillment",
+      "section": "Core Commerce",
+      "diffs": ["checkout-cache.canopy.diff.json"]
+    }
+  ]
+}

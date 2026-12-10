@@ -14,6 +14,7 @@
   },
   "types": "./dist/types/index.d.ts",
   "bin": {
+    "canopy": "./scripts/canopy-cli.mjs",
     "canopy-convert-woods": "./scripts/convert-woods.mjs",
     "canopy-index-ts": "./scripts/index-ts.mjs"
   },
@@ -34,11 +35,14 @@
   "files": [
     "dist/canopy.esm.js",
     "dist/canopy-core.esm.js",
+    "dist/canopy-node.esm.js",
     "dist/canopy.css",
     "dist/canopy-index.worker.js",
     "dist/canopy-layout.worker.js",
+    "dist/portal/",
     "dist/types/",
     "schemas/",
+    "scripts/canopy-cli.mjs",
     "scripts/convert-woods.mjs",
     "scripts/index-ts.mjs",
     "README.md",

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="canopy-base-path" content="__BASE__">
+  <title>Canopy Architecture Workspace</title>
+  <link rel="stylesheet" href="__BASE__/assets/portal.css">
+</head>
+<body>
+  <header class="portal-bar">
+    <div class="portal-brand">
+      <button type="button" class="pbtn" id="btn-sidebar" aria-pressed="true" title="Toggle workspace catalog">Catalog</button>
+      <span class="portal-dot" aria-hidden="true"></span>
+      <strong id="ws-title">Canopy Workspace</strong>
+      <span class="portal-badge" id="ws-count">0 maps</span>
+    </div>
+    <div class="portal-controls">
+      <label class="portal-diff-wrap hidden" id="diff-wrap">
+        <span class="portal-lbl">Proposal:</span>
+        <select class="portal-select" id="diff-select" aria-label="Active proposal diff"></select>
+      </label>
+      <button type="button" class="pbtn" id="btn-upload">Load JSON…</button>
+      <input type="file" id="file-upload" accept=".json,application/json" class="sr-only" aria-label="Load graph or diff JSON">
+      <button type="button" class="pbtn" id="btn-theme" aria-pressed="false">Light</button>
+      <button type="button" class="pbtn" id="btn-cvd" aria-pressed="false">CVD</button>
+      <span class="portal-status" id="live-pill">
+        <span class="live-dot" aria-hidden="true"></span>
+        <span id="live-text">Connecting…</span>
+      </span>
+    </div>
+  </header>
+
+  <main class="portal-layout" id="portal-layout">
+    <aside class="portal-sidebar" id="portal-sidebar" aria-label="Workspace map catalog">
+      <div class="sb-section">
+        <p class="sb-desc hidden" id="ws-desc"></p>
+        <div class="sb-tags hidden" id="ws-tags" role="group" aria-label="Filter by tag"></div>
+      </div>
+
+      <div class="sb-section">
+        <h2 class="sb-heading">Maps</h2>
+        <ul class="sb-list" id="map-list"></ul>
+      </div>
+
+      <div class="sb-section hidden" id="ann-section">
+        <h2 class="sb-heading">Notes &amp; Decisions</h2>
+        <p class="sb-map-desc hidden" id="map-desc"></p>
+        <ul class="sb-ann-list" id="ann-list"></ul>
+      </div>
+
+      <div class="sb-section hidden" id="err-section">
+        <h2 class="sb-heading sb-heading-err">Validation Errors</h2>
+        <ul class="sb-err-list" id="err-list"></ul>
+      </div>
+    </aside>
+
+    <section class="portal-stage" id="portal-stage" aria-label="Architecture canvas">
+      <div class="portal-empty hidden" id="portal-empty">
+        <h2>No Canopy maps found yet</h2>
+        <p>Drop a <code>*.canopy.json</code>, <code>*.graph.json</code>, or <code>*.diff.json</code> file into the workspace directory (or onto this canvas) and Canopy will load it automatically.</p>
+      </div>
+      <canopy-map
+        id="canopy"
+        stylesheet-src="__BASE__/assets/canopy.css"
+        index-worker-src="__BASE__/assets/canopy-index.worker.js"
+        layout-worker-src="__BASE__/assets/canopy-layout.worker.js"
+        preset="c4"
+      ></canopy-map>
+    </section>
+  </main>
+
+  <script type="module" src="__BASE__/assets/portal.js"></script>
+</body>
+</html>

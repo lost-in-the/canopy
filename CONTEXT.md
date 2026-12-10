@@ -1,12 +1,12 @@
 # Canopy — Repository Context
 
-Canopy builds five strict-CSP static artifacts in `dist/` from `src/` (`canopy-core.esm.js`, `canopy.esm.js`, `canopy.css`, `canopy-index.worker.js`, `canopy-layout.worker.js`).
+Canopy builds strict-CSP static browser/worker artifacts in `dist/` from `src/` (`canopy-core.esm.js`, `canopy.esm.js`, `canopy.css`, `canopy-index.worker.js`, `canopy-layout.worker.js`, `portal/*`) plus the headless Node runtime (`canopy-node.esm.js`) for standalone CLI authoring, workspace serving, and zero-JS static HTML/SVG docs.
 
 ## Universes
 
 | Universe | Paths | Rule |
 |---|---|---|
-| **live** | `src/`, `schemas/`, `scripts/`, `demo/`, `test/`, `docs/architecture-spec.md`, `docs/woods-map-integration-report.md`, `docs/ts-indexer-research.md`, `.github/workflows/ci.yml` | Source of truth. Implement and cite against these. |
+| **live** | `src/`, `schemas/`, `scripts/`, `demo/`, `examples/`, `skills/`, `test/`, `Dockerfile`, `docs/architecture-spec.md`, `docs/agent-standalone-strategy.md`, `docs/woods-map-integration-report.md`, `docs/ts-indexer-research.md`, `.github/workflows/ci.yml` | Source of truth. Implement and cite against these. |
 | **leftover** | `spike/`, `docs/phase-0-report.md` | Phase 0 feasibility harness. Kept for history; touch only if explicitly removing or archiving. |
 | **ghost** | Server-side `woods-map` additions (`?generation=` pinning, `/landscape.json`, structured Flow/State JSON) | Documented in [docs/woods-map-integration-report.md](docs/woods-map-integration-report.md), not yet built in `lost-in-the/woods-map`. Do not assume they exist on a live server. |
 
