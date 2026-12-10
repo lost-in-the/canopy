@@ -17,6 +17,12 @@ export interface StaticHtmlPanel {
     boundary?: string;
     attributes?: Record<string, string | number | boolean>;
   }>;
+  edges?: Array<{
+    from: string;
+    to: string;
+    label: string;
+    meta?: string;
+  }>;
   isDefault?: boolean;
 }
 
@@ -388,6 +394,23 @@ function renderStepsTableHtml(steps: NonNullable<StaticHtmlPanel['steps']>): str
   ].join('\n');
 }
 
+function renderEdgesTableHtml(edges: NonNullable<StaticHtmlPanel['edges']>, heading: string): string {
+  if (edges.length === 0) return '';
+  const rows = edges.map(
+    (e) =>
+      `<tr><td><code>${escapeXml(e.from)} → ${escapeXml(e.to)}</code></td><td>${escapeXml(e.label)}</td><td>${e.meta ? `<code>${escapeXml(e.meta)}</code>` : '—'}</td></tr>`
+  );
+  return [
+    '<details class="doc-details">',
+    `  <summary>${escapeXml(heading)} (${edges.length})</summary>`,
+    '  <table class="doc-table">',
+    '    <thead><tr><th>Connection</th><th>Full Label</th><th>Details</th></tr></thead>',
+    `    <tbody>\n${rows.join('\n')}\n    </tbody>`,
+    '  </table>',
+    '</details>'
+  ].join('\n');
+}
+
 /**
  * Generates a zero-JS, `file://`-safe HTML page for a single map with `:target`-based view tabs,
  * clickable SVG drill-in links, scrollable Fit/1:1 stages, annotations, step tables, and Mermaid source.
@@ -426,6 +449,9 @@ export function renderSingleMapHtml(
         ? `<details class="doc-details"><summary>Mermaid Source</summary><pre class="code-pre">${escapeXml(p.mermaid)}</pre></details>`
         : '';
       const stepsDetails = p.steps && p.steps.length > 0 ? renderStepsTableHtml(p.steps) : '';
+      const edgesDetails = p.edges && p.edges.length > 0
+        ? renderEdgesTableHtml(p.edges, p.navGroup === 'States' ? 'Full Transition Labels' : 'Full Edge Labels')
+        : '';
       return [
         `<section class="view-panel${defCls}" id="${escapeXml(p.id)}">`,
         '  <div class="panel-card">',
@@ -437,6 +463,7 @@ export function renderSingleMapHtml(
         `    <label class="fit-lbl" for="${fitId}">Fit width (uncheck for 1:1 scroll)</label>`,
         `    <div class="svg-stage">\n${p.svg}\n    </div>`,
         stepsDetails,
+        edgesDetails,
         mermaidDetails,
         '  </div>',
         '</section>'

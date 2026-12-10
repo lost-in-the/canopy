@@ -355,9 +355,7 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
 
   for (const lane of lanes) {
     const ids = laneBuckets.get(lane.id) ?? [];
-    const totalCardsH = ids.length * cardH + Math.max(0, ids.length - 1) * rowGap;
-    const availH = lane.height - topPad - 16;
-    const startY = lane.y + topPad + Math.max(0, Math.floor((availH - totalCardsH) / 2));
+    const startY = lane.y + topPad + 12;
 
     for (let rIdx = 0; rIdx < ids.length; rIdx++) {
       const id = ids[rIdx]!;
@@ -547,8 +545,8 @@ export function layoutFlowSequence(evaluated: EvaluatedFlow, graph: ArchGraphV1)
     if (!seen.has(sp.to)) { seen.add(sp.to); actorIds.push(sp.to); }
   }
 
-  const colW = 192;
-  const actorW = 168;
+  const colW = 216;
+  const actorW = 180;
   const leftPad = 24;
   const topY = 20;
   const msgStartY = 108;
@@ -620,9 +618,9 @@ export function layoutFlowSequence(evaluated: EvaluatedFlow, graph: ArchGraphV1)
     });
   }
 
-  const lastActorX = actors.length > 0 ? actors[actors.length - 1]!.x : leftPad;
+      const lastActorX = actors.length > 0 ? actors[actors.length - 1]!.x : leftPad;
   const hasRightmostSelfCall = messages.some((m) => m.fromX === m.toX && m.fromX === lastActorX);
-  const width = Math.max(520, leftPad * 2 + actorIds.length * colW + (hasRightmostSelfCall ? 140 : 0));
+  const width = Math.max(520, leftPad * 2 + actorIds.length * colW + (hasRightmostSelfCall ? 160 : 0));
   return { width, height: bottomY + 24, actors, messages, txBoxes };
 }
 

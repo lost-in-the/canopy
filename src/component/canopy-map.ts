@@ -23,6 +23,7 @@ import {
   draftUndo,
   draftUpdateNode,
   evaluateFlow,
+  fitPillLabel,
   getPreset,
   GLYPHS,
   GraphIndex,
@@ -218,6 +219,8 @@ export class CanopyMapElement extends HTMLElement {
   private resetLayoutBtnEl!: HTMLButtonElement;
   private legendBtnEl!: HTMLButtonElement;
   private legendPopoverEl!: HTMLElement;
+  private hoverReadoutEl!: HTMLElement;
+  private pinnedReadout: { title: string; detail?: string } | null = null;
   private zoomHudEl!: HTMLElement;
   private hubPlateLayerEl!: HTMLElement;
   private atlasLayerEl!: HTMLElement;
@@ -599,9 +602,10 @@ export class CanopyMapElement extends HTMLElement {
     zoomHud.append(this.resetLayoutBtnEl, btnOut, btnFit, btnIn, this.legendBtnEl, this.expandBtnEl);
 
     this.legendPopoverEl = this.buildLegendPopover();
+    this.hoverReadoutEl = h('div', { class: 'hover-readout hidden', role: 'status', 'aria-live': 'polite' });
     this.hubPlateLayerEl = h('div', { class: 'hub-plate-layer hidden', role: 'region', 'aria-label': 'Gravity-tiered inheritance subclasses' });
     this.atlasLayerEl = h('div', { class: 'atlas-layer hidden', role: 'region', 'aria-label': 'Container coupling matrix and boundary health' });
-    this.viewportEl.append(hudTop, this.svgScene, this.hubPlateLayerEl, this.atlasLayerEl, this.legendPopoverEl, zoomHud);
+    this.viewportEl.append(hudTop, this.svgScene, this.hubPlateLayerEl, this.atlasLayerEl, this.legendPopoverEl, this.hoverReadoutEl, zoomHud);
 
     // Accessible Outline & Relations side panel (synced to active view)
     this.sidePanelEl = h('aside', { class: 'side-panel hidden', 'aria-label': 'Accessible outline and relationships' });
@@ -944,9 +948,10 @@ export class CanopyMapElement extends HTMLElement {
         targetEl.closest('.edge-g') ||
         targetEl.closest('.edge-lbl-g[data-edge-id], .edge-lbl-g[data-bus-id]')
       );
-      if (!onInteractive && (this.pinnedEdgeId || this.pinnedBusId)) {
+      if (!onInteractive && (this.pinnedEdgeId || this.pinnedBusId || this.pinnedReadout)) {
         this.pinnedEdgeId = null;
         this.pinnedBusId = null;
+        this.clearReadout(true);
         this.applyHighlightClasses();
       }
     });
@@ -1044,7 +1049,7 @@ export class CanopyMapElement extends HTMLElement {
           return;
         }
         this.invalidateSearch();
-        if (this.selectedNodeId || this.pinnedEdgeId || this.pinnedBusId || this.hoveredEdgeId || this.hoveredBusId) {
+        if (this.selectedNodeId || this.pinnedEdgeId || this.pinnedBusId || this.hoveredEdgeId || this.hoveredBusId || this.pinnedReadout) {
           this.cancelHoverLeave();
           this.selectedNodeId = null;
           this.hoveredNodeId = null;
@@ -1052,6 +1057,7 @@ export class CanopyMapElement extends HTMLElement {
           this.pinnedEdgeId = null;
           this.hoveredBusId = null;
           this.pinnedBusId = null;
+          this.clearReadout(true);
           this.applyHighlightClasses();
           this.renderOutline();
           this.renderEditorBody();
@@ -1107,6 +1113,30 @@ export class CanopyMapElement extends HTMLElement {
 
   private announce(msg: string): void {
     this.liveRegionEl.textContent = msg;
+  }
+
+  private showReadout(title: string | null, detail?: string, pin = false): void {
+    if (pin && title) {
+      this.pinnedReadout = { title, detail };
+    }
+    const active = title ? { title, detail } : this.pinnedReadout;
+    if (!active) {
+      this.hoverReadoutEl.classList.add('hidden');
+      this.hoverReadoutEl.replaceChildren();
+      return;
+    }
+    this.hoverReadoutEl.classList.remove('hidden');
+    this.hoverReadoutEl.classList.toggle('is-pinned', !title && Boolean(this.pinnedReadout));
+    const nodes: Array<HTMLElement | Text> = [h('span', { class: 'readout-title' }, active.title)];
+    if (active.detail) {
+      nodes.push(h('span', { class: 'readout-detail' }, active.detail));
+    }
+    this.hoverReadoutEl.replaceChildren(...nodes);
+  }
+
+  private clearReadout(clearPin = false): void {
+    if (clearPin) this.pinnedReadout = null;
+    this.showReadout(null);
   }
 
   private showNotice(msg: string | null, isError = false): void {
@@ -1882,6 +1912,7 @@ export class CanopyMapElement extends HTMLElement {
     this.atlasLayerEl.classList.add('hidden');
     this.svgScene.classList.remove('hidden');
     this.zoomHudEl.classList.remove('hidden');
+    this.clearReadout(true);
   }
 
   private drawCardSvg(opts: {
@@ -1933,18 +1964,32 @@ export class CanopyMapElement extends HTMLElement {
 
     const maxChars = Math.max(14, Math.floor((opts.width - 18) / 6.7));
     const maxEyebrowChars = Math.max(10, Math.floor((opts.width - 34) / 6.2));
-    g.appendChild(svgEl('text', { x: 24, y: 15, class: 't-eyebrow' }, truncateText(opts.eyebrow, maxEyebrowChars)));
+    const eyeTxt = truncateText(opts.eyebrow, maxEyebrowChars);
+    const titleTxt = truncateText(opts.title, maxChars);
+    const subTxt = opts.sub ? truncateText(opts.sub, maxChars + 4) : '';
+    const badgeTxt = opts.badge ? truncateText(opts.badge, maxChars + 2) : '';
+    const anyTrunc =
+      eyeTxt !== opts.eyebrow ||
+      titleTxt !== opts.title ||
+      (opts.sub ? subTxt !== opts.sub : false) ||
+      (opts.badge ? badgeTxt !== opts.badge : false);
+
+    g.appendChild(svgEl('text', { x: 24, y: 15, class: 't-eyebrow' }, eyeTxt));
     const titleY = opts.sub || (opts.badge && opts.height >= 72) ? 41 : Math.round(headerH + (opts.height - headerH) / 2 + 4.5);
-    g.appendChild(svgEl('text', { x: 10, y: titleY, class: 't-title' }, truncateText(opts.title, maxChars)));
+    g.appendChild(svgEl('text', { x: 10, y: titleY, class: 't-title' }, titleTxt));
     if (opts.sub) {
-      g.appendChild(svgEl('text', { x: 10, y: 56, class: 't-sub' }, truncateText(opts.sub, maxChars + 4)));
+      g.appendChild(svgEl('text', { x: 10, y: 56, class: 't-sub' }, subTxt));
     }
     if (opts.badge && opts.height >= 72) {
-      const bText = truncateText(opts.badge, maxChars + 2);
-      const bw = Math.min(opts.width - 20, bText.length * 5.8 + 14);
+      const bw = Math.min(opts.width - 20, Math.ceil(badgeTxt.length * 6.0 + 14));
       const bMod = opts.status === 'proposed' ? ' proposed' : opts.hot ? ' hot' : '';
       g.appendChild(svgEl('rect', { x: 10, y: opts.height - 22, width: bw, height: 15, rx: 4, class: `badge-rect${bMod}` }));
-      g.appendChild(svgEl('text', { x: 16, y: opts.height - 11.5, class: `badge-text${bMod}` }, bText));
+      g.appendChild(svgEl('text', { x: 16, y: opts.height - 11.5, class: `badge-text${bMod}` }, badgeTxt));
+    }
+    if (anyTrunc) {
+      const detail = [opts.sub, opts.badge].filter(Boolean).join(' · ');
+      g.addEventListener('mouseenter', () => this.showReadout(`${opts.eyebrow}: ${opts.title}`, detail || undefined));
+      g.addEventListener('mouseleave', () => this.clearReadout(false));
     }
     return g;
   }
@@ -1990,8 +2035,9 @@ export class CanopyMapElement extends HTMLElement {
     // 3. Render confluent hub buses (spine + trunk + pickable member stubs + consolidated bus label)
     const busLabelObstacles: Array<{ id: string; x: number; y: number; width: number; height: number }> = [];
     for (const bus of buses) {
-      const busLbl = truncateText(bus.label, 22);
-      const busLblW = Math.min(132, Math.ceil(busLbl.length * 5.8 + 14));
+      const fittedBus = fitPillLabel(bus.label, 196);
+      const busLbl = fittedBus.text;
+      const busLblW = fittedBus.width;
       const busLblH = 16;
 
       // Pick a clean vertical slot near the trunk that avoids both cards AND unrelated wires
@@ -2147,19 +2193,27 @@ export class CanopyMapElement extends HTMLElement {
       labelHeight: number;
       priority: number;
     }> = [];
-    const edgeLabelText = new Map<string, string>();
+    const edgeLabelFit = new Map<string, { text: string; truncated: boolean; full: string }>();
     for (const pe of layout.edges) {
       if (consumedEdgeIds.has(pe.id)) continue;
       const se = sliceEdgeMap.get(pe.id);
       if (!se || !se.label || pe.points.length < 2) continue;
-      const lbl = truncateText(se.label, 20);
-      edgeLabelText.set(se.id, lbl);
+      let maxW = 176;
+      if (pe.points.length === 2) {
+        const dx = Math.abs(pe.points[1]!.x - pe.points[0]!.x);
+        const dy = Math.abs(pe.points[1]!.y - pe.points[0]!.y);
+        if (dx >= 52 && dy <= 4) {
+          maxW = Math.min(176, Math.max(56, Math.floor(dx - 16)));
+        }
+      }
+      const fitted = fitPillLabel(se.label, maxW);
+      edgeLabelFit.set(se.id, { text: fitted.text, truncated: fitted.truncated, full: se.label });
       labelableEdges.push({
         id: se.id,
         source: se.source,
         target: se.target,
         points: pe.points,
-        labelWidth: Math.min(118, Math.ceil(lbl.length * 5.8 + 12)),
+        labelWidth: fitted.width,
         labelHeight: 16,
         priority: se.status === 'proposed' || se.status === 'removed' ? 0 : 10
       });
@@ -2203,13 +2257,24 @@ export class CanopyMapElement extends HTMLElement {
         'data-base-marker': marker
       }));
 
+      const srcLabel = sliceNodeMap.get(se.source)?.label ?? se.source;
+      const tgtLabel = sliceNodeMap.get(se.target)?.label ?? se.target;
+      const fullEdgeLabel = se.label ?? se.via ?? '';
+      const edgeDetail = [
+        fullEdgeLabel,
+        se.async ? 'async' : '',
+        se.status && se.status !== 'existing' ? se.status : ''
+      ].filter(Boolean).join(' · ');
+
       const onEdgeEnter = () => {
         this.cancelHoverLeave();
         this.hoveredBusId = null;
         this.hoveredEdgeId = se.id;
         this.applyHighlightClasses();
+        if (fullEdgeLabel) this.showReadout(`${srcLabel} → ${tgtLabel}`, edgeDetail);
       };
       const onEdgeLeave = () => {
+        this.clearReadout(false);
         this.scheduleHoverLeave(() => {
           if (this.hoveredEdgeId === se.id) this.hoveredEdgeId = null;
         });
@@ -2219,24 +2284,30 @@ export class CanopyMapElement extends HTMLElement {
         if (this.didDrag) { this.didDrag = false; return; }
         this.pinnedBusId = null;
         this.pinnedEdgeId = this.pinnedEdgeId === se.id ? null : se.id;
+        if (this.pinnedEdgeId && fullEdgeLabel) {
+          this.showReadout(`${srcLabel} → ${tgtLabel}`, edgeDetail, true);
+        } else {
+          this.clearReadout(true);
+        }
         this.applyHighlightClasses();
       };
       g.addEventListener('mouseenter', onEdgeEnter);
       g.addEventListener('mouseleave', onEdgeLeave);
       g.addEventListener('click', onEdgeClick);
 
-      const lbl = edgeLabelText.get(se.id);
+      const fit = edgeLabelFit.get(se.id);
       const pos = placedLabels.get(se.id);
-      if (lbl && pos) {
-        const isLowSignal = (se.via === 'code_reference' || lbl === 'code_reference') && (!se.status || se.status === 'existing');
+      if (fit && pos) {
+        const isLowSignal = (se.via === 'code_reference' || fit.full === 'code_reference') && (!se.status || se.status === 'existing');
         const lg = svgEl('g', {
-          class: `edge-lbl-g${pos.visible ? '' : ' suppressed'}${isLowSignal ? ' low-signal' : ''}${statusCls}`,
+          class: `edge-lbl-g${pos.visible ? '' : ' suppressed'}${isLowSignal ? ' low-signal' : ''}${fit.truncated ? ' is-truncated' : ''}${statusCls}`,
           'data-edge-id': se.id,
           'data-source': se.source,
           'data-target': se.target
         });
-        lg.appendChild(svgEl('rect', { x: pos.x - pos.width / 2, y: pos.y - 8, width: pos.width, height: 15, rx: 4, class: 'edge-lbl-bg' }));
-        lg.appendChild(svgEl('text', { x: pos.x, y: pos.y + 3, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, lbl));
+        lg.appendChild(svgEl('title', {}, `${srcLabel} → ${tgtLabel}: ${edgeDetail}`));
+        lg.appendChild(svgEl('rect', { x: pos.x - pos.width / 2, y: pos.y - 8, width: pos.width, height: 16, rx: 4, class: 'edge-lbl-bg' }));
+        lg.appendChild(svgEl('text', { x: pos.x, y: pos.y + 3, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, fit.text));
         lg.addEventListener('mouseenter', onEdgeEnter);
         lg.addEventListener('mouseleave', onEdgeLeave);
         lg.addEventListener('click', onEdgeClick);
@@ -2363,23 +2434,33 @@ export class CanopyMapElement extends HTMLElement {
       }));
 
       if (e.label) {
-        const fullMeta = [
-          e.label,
+        const fullLabel = e.condition ? `${e.label} [${e.condition}]` : e.label;
+        const extraMeta = [
           e.boundary ? `[${e.boundary}]` : '',
-          e.condition ? `[${e.condition}]` : '',
           e.attributes ? Object.entries(e.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
         ].filter(Boolean).join(' · ');
+        const fullMeta = [fullLabel, extraMeta].filter(Boolean).join(' · ');
         g.appendChild(svgEl('title', {}, fullMeta));
-        const lbl = truncateText(e.condition ? `${e.label} [${e.condition}]` : e.label, 24);
-        const lw = Math.min(136, lbl.length * 5.4 + 12);
+        const maxPillW = e.points.length >= 4 && Math.abs(e.points[e.points.length - 1]!.x - e.points[0]!.x) > 360 ? 280 : 196;
+        const fitted = fitPillLabel(fullLabel, maxPillW);
         const lg = svgEl('g', {
-          class: `edge-lbl-g${isSkipped ? ' flow-skipped' : (!isActive && !isVisited ? ' dimmed' : '')}`,
+          class: `edge-lbl-g${fitted.truncated ? ' is-truncated' : ''}${isSkipped ? ' flow-skipped' : (!isActive && !isVisited ? ' dimmed' : '')}`,
           'data-edge-id': e.spanId
         });
         lg.appendChild(svgEl('title', {}, fullMeta));
-        lg.appendChild(svgEl('rect', { x: e.labelPos.x - lw / 2, y: e.labelPos.y - 8, width: lw, height: 15, rx: 4, class: 'edge-lbl-bg' }));
-        lg.appendChild(svgEl('text', { x: e.labelPos.x, y: e.labelPos.y + 3, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, lbl));
-        lg.addEventListener('click', () => this.showNotice(`Step: ${fullMeta}`));
+        lg.appendChild(svgEl('rect', { x: e.labelPos.x - fitted.width / 2, y: e.labelPos.y - 8, width: fitted.width, height: 16, rx: 4, class: 'edge-lbl-bg' }));
+        lg.appendChild(svgEl('text', { x: e.labelPos.x, y: e.labelPos.y + 3, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, fitted.text));
+        const onStepEnter = () => this.showReadout(fullLabel, extraMeta || undefined);
+        const onStepLeave = () => this.clearReadout(false);
+        const onStepClick = (ev: MouseEvent) => {
+          ev.stopPropagation();
+          this.showReadout(fullLabel, extraMeta || undefined, true);
+        };
+        lg.addEventListener('mouseenter', onStepEnter);
+        lg.addEventListener('mouseleave', onStepLeave);
+        lg.addEventListener('click', onStepClick);
+        g.addEventListener('mouseenter', onStepEnter);
+        g.addEventListener('mouseleave', onStepLeave);
         this.edgeLabelsG.appendChild(lg);
       }
       this.edgesG.appendChild(g);
@@ -2687,18 +2768,30 @@ export class CanopyMapElement extends HTMLElement {
 
       const tags = [m.condition ? `[${m.condition}]` : '', m.repeat ?? ''].filter(Boolean).join(' ');
       const text = `${m.seq}. ${m.label}${tags ? ` ${tags}` : ''}`;
-      const fullMeta = [
-        text,
+      const extraMeta = [
         m.boundary ? `[${m.boundary}]` : '',
         m.attributes ? Object.entries(m.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
       ].filter(Boolean).join(' · ');
-      const lx = m.fromX === m.toX ? m.fromX + 95 : Math.round((m.fromX + m.toX) / 2);
-      const lw = Math.min(200, text.length * 5.7 + 14);
-      const lg = svgEl('g', { class: 'edge-lbl-g', 'data-edge-id': m.spanId });
+      const fullMeta = [text, extraMeta].filter(Boolean).join(' · ');
+      const spanPx = m.fromX === m.toX ? 240 : Math.abs(m.toX - m.fromX);
+      const maxPillW = Math.min(420, Math.max(204, spanPx - 12));
+      const fitted = fitPillLabel(text, maxPillW);
+      const lx = m.fromX === m.toX ? m.fromX + Math.round(fitted.width / 2) + 8 : Math.round((m.fromX + m.toX) / 2);
+      const lg = svgEl('g', { class: `edge-lbl-g${fitted.truncated ? ' is-truncated' : ''}`, 'data-edge-id': m.spanId });
       lg.appendChild(svgEl('title', {}, fullMeta));
-      lg.appendChild(svgEl('rect', { x: lx - lw / 2, y: m.y - 20, width: lw, height: 15, rx: 4, class: 'edge-lbl-bg' }));
-      lg.appendChild(svgEl('text', { x: lx, y: m.y - 9, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, truncateText(text, 34)));
-      lg.addEventListener('click', () => this.showNotice(`Step: ${fullMeta}`));
+      lg.appendChild(svgEl('rect', { x: lx - fitted.width / 2, y: m.y - 21, width: fitted.width, height: 16, rx: 4, class: 'edge-lbl-bg' }));
+      lg.appendChild(svgEl('text', { x: lx, y: m.y - 10, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, fitted.text));
+      const onMsgEnter = () => this.showReadout(text, extraMeta || undefined);
+      const onMsgLeave = () => this.clearReadout(false);
+      const onMsgClick = (ev: MouseEvent) => {
+        ev.stopPropagation();
+        this.showReadout(text, extraMeta || undefined, true);
+      };
+      lg.addEventListener('mouseenter', onMsgEnter);
+      lg.addEventListener('mouseleave', onMsgLeave);
+      lg.addEventListener('click', onMsgClick);
+      g.addEventListener('mouseenter', onMsgEnter);
+      g.addEventListener('mouseleave', onMsgLeave);
       g.appendChild(lg);
       this.edgesG.appendChild(g);
     }
@@ -2736,11 +2829,23 @@ export class CanopyMapElement extends HTMLElement {
       const g = svgEl('g', { class: 'edge-g' });
       const d = tr.points.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
       g.appendChild(svgEl('path', { d, class: 'edge-path flow-visited', 'marker-end': 'url(#canopy-arrow-info)' }));
-      const lbl = truncateText(`${tr.event} ${tr.guardText} ${tr.sideEffectText}`.trim(), 28);
-      const lw = Math.min(165, lbl.length * 5.7 + 12);
-      const lg = svgEl('g', { class: 'edge-lbl-g' });
-      lg.appendChild(svgEl('rect', { x: tr.labelPos.x - lw / 2, y: tr.labelPos.y - 8, width: lw, height: 15, rx: 4, class: 'edge-lbl-bg' }));
-      lg.appendChild(svgEl('text', { x: tr.labelPos.x, y: tr.labelPos.y + 3, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, lbl));
+      const fullTr = `${tr.event} ${tr.guardText} ${tr.sideEffectText}`.trim();
+      const fitted = fitPillLabel(fullTr, 200);
+      const lg = svgEl('g', { class: `edge-lbl-g${fitted.truncated ? ' is-truncated' : ''}`, 'data-edge-id': tr.id });
+      lg.appendChild(svgEl('title', {}, `${tr.from} → ${tr.to}: ${fullTr}`));
+      lg.appendChild(svgEl('rect', { x: tr.labelPos.x - fitted.width / 2, y: tr.labelPos.y - 8, width: fitted.width, height: 16, rx: 4, class: 'edge-lbl-bg' }));
+      lg.appendChild(svgEl('text', { x: tr.labelPos.x, y: tr.labelPos.y + 3, 'text-anchor': 'middle', class: 'edge-lbl-txt' }, fitted.text));
+      const onTrEnter = () => this.showReadout(`${tr.from} → ${tr.to}`, fullTr);
+      const onTrLeave = () => this.clearReadout(false);
+      const onTrClick = (ev: MouseEvent) => {
+        ev.stopPropagation();
+        this.showReadout(`${tr.from} → ${tr.to}`, fullTr, true);
+      };
+      lg.addEventListener('mouseenter', onTrEnter);
+      lg.addEventListener('mouseleave', onTrLeave);
+      lg.addEventListener('click', onTrClick);
+      g.addEventListener('mouseenter', onTrEnter);
+      g.addEventListener('mouseleave', onTrLeave);
       this.edgeLabelsG.appendChild(lg);
       this.edgesG.appendChild(g);
     }

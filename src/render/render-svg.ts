@@ -9,7 +9,7 @@ import { buildConfluentHubBuses, placeEdgeLabelsDeterministically } from '../cor
 import type { LayoutResult } from '../core/layout-engine.ts';
 import { resolveKindStyle } from '../core/presets.ts';
 import { resolvePalette, resolveToken, type ResolvedPalette, type SvgThemeName } from '../core/svg-palette.ts';
-import { escapeXml, GLYPHS, roundedOrthoPath, truncateText } from '../core/svg-primitives.ts';
+import { escapeXml, fitPillLabel, GLYPHS, roundedOrthoPath, truncateText } from '../core/svg-primitives.ts';
 import type { ArchGraphV1, ArchSliceV1, ArchStateMachine, SliceNode } from '../core/types.ts';
 
 export interface RenderSvgOptions {
@@ -85,8 +85,10 @@ function drawCardString(opts: {
   const dividerOpacity = isChromatic ? ' stroke-opacity="0.5"' : '';
   const titleY = opts.sub || (opts.badge && opts.height >= 72) ? 41 : Math.round(headerH + (opts.height - headerH) / 2 + 4.5);
   const parts: string[] = [];
+  const cardTooltip = [opts.eyebrow, opts.title, opts.sub, opts.badge].filter(Boolean).join(' · ');
 
   parts.push(`<g class="node-g" transform="translate(${opts.x}, ${opts.y})"${opacityAttr}>`);
+  if (cardTooltip) parts.push(`<title>${escapeXml(cardTooltip)}</title>`);
   parts.push(`<rect x="0" y="0" width="${opts.width}" height="${opts.height}" rx="8" ry="8" fill="${rectFill}" stroke="${rectStroke}" stroke-width="${rectWidth}"${dashAttr}/>`);
   parts.push(`<line x1="0.75" y1="${headerH}" x2="${opts.width - 0.75}" y2="${headerH}" stroke="${dividerStroke}" stroke-width="1"${dividerOpacity}/>`);
   parts.push(`<g transform="translate(9, 6.2) scale(0.95)"><path d="${glyphD}" fill="none" stroke="${accent}" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"/></g>`);
@@ -172,31 +174,29 @@ export function renderArchitectureSliceSvg(
   );
 
   const nonBusEdges = posEdges.filter((pe) => !consumedEdgeIds.has(pe.id));
-  const labelTextById = new Map<string, string>();
+  const labelTextById = new Map<string, { text: string; full: string }>();
   const labelCandidates = nonBusEdges
     .map((pe) => {
       const se = sliceEdgeMap.get(pe.id);
       const rawText = se?.label ?? se?.via ?? '';
       if (!rawText) return null;
-      let maxChars = 24;
+      let maxW = 176;
       if (pe.points.length === 2) {
         const dx = Math.abs(pe.points[1]!.x - pe.points[0]!.x);
         const dy = Math.abs(pe.points[1]!.y - pe.points[0]!.y);
         if (dx >= 52 && dy <= 4) {
-          const maxFitChars = Math.max(6, Math.floor((dx - 26) / 5.6));
-          maxChars = Math.min(24, maxFitChars);
+          maxW = Math.min(176, Math.max(56, Math.floor(dx - 16)));
         }
       }
-      const text = truncateText(rawText, maxChars);
-      labelTextById.set(pe.id, text);
-      const labelWidth = Math.min(140, Math.round(text.length * 5.6 + 12));
+      const fitted = fitPillLabel(rawText, maxW);
+      labelTextById.set(pe.id, { text: fitted.text, full: rawText });
       return {
         id: pe.id,
         source: pe.source,
         target: pe.target,
         points: pe.points,
-        labelWidth,
-        labelHeight: 15,
+        labelWidth: fitted.width,
+        labelHeight: 16,
         priority: se?.status === 'proposed' || se?.status === 'removed' ? 1 : 10
       };
     })
@@ -230,11 +230,11 @@ export function renderArchitectureSliceSvg(
     edgeParts.push(`  <path d="${trunkD}" fill="none" stroke="${palette.dim}" stroke-width="1.85"${dash} marker-end="url(#${p}arrow)"/>`);
     edgeParts.push('</g>');
 
-    const lblText = truncateText(bus.label, 28);
-    const lw = Math.min(168, Math.round(lblText.length * 5.7 + 14));
+    const fittedBus = fitPillLabel(bus.label, 200);
     labelParts.push('<g class="edge-lbl-g bus-lbl">');
-    labelParts.push(`  <rect x="${bus.labelPos.x - lw / 2}" y="${bus.labelPos.y - 8}" width="${lw}" height="15" rx="4" fill="${palette.bg}" stroke="${palette.rule2}" stroke-width="1"/>`);
-    labelParts.push(`  <text x="${bus.labelPos.x}" y="${bus.labelPos.y + 3}" text-anchor="middle" fill="${palette.text}" font-family="${FF_MONO}" font-size="9.2" font-weight="600">${escapeXml(lblText)}</text>`);
+    labelParts.push(`  <title>${escapeXml(bus.label)}</title>`);
+    labelParts.push(`  <rect x="${bus.labelPos.x - fittedBus.width / 2}" y="${bus.labelPos.y - 8}" width="${fittedBus.width}" height="16" rx="4" fill="${palette.bg}" stroke="${palette.rule2}" stroke-width="1"/>`);
+    labelParts.push(`  <text x="${bus.labelPos.x}" y="${bus.labelPos.y + 3}" text-anchor="middle" fill="${palette.text}" font-family="${FF_MONO}" font-size="9.2" font-weight="600">${escapeXml(fittedBus.text)}</text>`);
     labelParts.push('</g>');
   }
 
@@ -256,14 +256,15 @@ export function renderArchitectureSliceSvg(
     edgeParts.push('</g>');
 
     const placed = placedLabels.get(pe.id);
-    const placedText = labelTextById.get(pe.id);
-    if (placed?.visible && placedText) {
+    const placedEntry = labelTextById.get(pe.id);
+    if (placed?.visible && placedEntry) {
       const lblBorder = isProposed ? palette.fresh : isRemoved ? palette.risk : palette.rule;
       const lblColor = isProposed ? palette.fresh : isRemoved ? palette.risk : palette.mut;
       const fw = isProposed ? ' font-weight="600"' : '';
       labelParts.push('<g class="edge-lbl-g">');
+      labelParts.push(`  <title>${escapeXml(placedEntry.full)}</title>`);
       labelParts.push(`  <rect x="${placed.x - placed.width / 2}" y="${placed.y - placed.height / 2}" width="${placed.width}" height="${placed.height}" rx="4" fill="${palette.panel}" stroke="${lblBorder}" stroke-width="1"/>`);
-      labelParts.push(`  <text x="${placed.x}" y="${placed.y + 3}" text-anchor="middle" fill="${lblColor}" font-family="${FF_MONO}" font-size="9.2"${fw}>${escapeXml(placedText)}</text>`);
+      labelParts.push(`  <text x="${placed.x}" y="${placed.y + 3}" text-anchor="middle" fill="${lblColor}" font-family="${FF_MONO}" font-size="9.2"${fw}>${escapeXml(placedEntry.text)}</text>`);
       labelParts.push('</g>');
     }
   }
@@ -347,11 +348,17 @@ export function renderFlowLanesSvg(
     parts.push('</g>');
 
     if (e.label) {
-      const lbl = truncateText(e.condition ? `${e.label} [${e.condition}]` : e.label, 28);
-      const lw = Math.min(168, Math.round(lbl.length * 5.4 + 12));
+      const fullLabel = e.condition ? `${e.label} [${e.condition}]` : e.label;
+      const fullTitle = [
+        fullLabel,
+        e.boundary ? `[${e.boundary}]` : '',
+        e.attributes ? Object.entries(e.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
+      ].filter(Boolean).join(' · ');
+      const fitted = fitPillLabel(fullLabel, 196);
       labelParts.push(`<g class="edge-lbl-g"${op}>`);
-      labelParts.push(`  <rect x="${e.labelPos.x - lw / 2}" y="${e.labelPos.y - 8}" width="${lw}" height="15" rx="4" fill="${palette.panel}" stroke="${palette.rule}" stroke-width="1"/>`);
-      labelParts.push(`  <text x="${e.labelPos.x}" y="${e.labelPos.y + 3}" text-anchor="middle" fill="${palette.mut}" font-family="${FF_MONO}" font-size="9.2">${escapeXml(lbl)}</text>`);
+      labelParts.push(`  <title>${escapeXml(fullTitle)}</title>`);
+      labelParts.push(`  <rect x="${e.labelPos.x - fitted.width / 2}" y="${e.labelPos.y - 8}" width="${fitted.width}" height="16" rx="4" fill="${palette.panel}" stroke="${palette.rule}" stroke-width="1"/>`);
+      labelParts.push(`  <text x="${e.labelPos.x}" y="${e.labelPos.y + 3}" text-anchor="middle" fill="${palette.mut}" font-family="${FF_MONO}" font-size="9.2">${escapeXml(fitted.text)}</text>`);
       labelParts.push('</g>');
     }
   }
@@ -436,14 +443,19 @@ export function renderSequenceSvg(
     parts.push(`<g class="edge-g"${op}>`);
     parts.push(`  <path d="${d}" fill="none" stroke="${stroke}" stroke-width="1.75"${dash} marker-end="${marker}"/>`);
     const tags = [m.condition ? `[${m.condition}]` : '', m.repeat ?? ''].filter(Boolean).join(' ');
-    const spanPx = m.fromX === m.toX ? 220 : Math.abs(m.toX - m.fromX);
-    const maxPillW = Math.min(340, Math.max(180, spanPx - 16));
-    const maxChars = Math.max(28, Math.floor((maxPillW - 14) / 5.5));
-    const text = truncateText(`${m.seq}. ${m.label}${tags ? ` ${tags}` : ''}`, maxChars);
-    const lx = m.fromX === m.toX ? m.fromX + 105 : Math.round((m.fromX + m.toX) / 2);
-    const lw = Math.min(maxPillW, Math.round(text.length * 5.5 + 14));
-    parts.push(`  <rect x="${lx - lw / 2}" y="${m.y - 20}" width="${lw}" height="15" rx="4" fill="${palette.panel}" stroke="${palette.rule}" stroke-width="1"/>`);
-    parts.push(`  <text x="${lx}" y="${m.y - 9}" text-anchor="middle" fill="${palette.mut}" font-family="${FF_MONO}" font-size="9.2">${escapeXml(text)}</text>`);
+    const fullText = `${m.seq}. ${m.label}${tags ? ` ${tags}` : ''}`;
+    const fullTitle = [
+      fullText,
+      m.boundary ? `[${m.boundary}]` : '',
+      m.attributes ? Object.entries(m.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
+    ].filter(Boolean).join(' · ');
+    const spanPx = m.fromX === m.toX ? 240 : Math.abs(m.toX - m.fromX);
+    const maxPillW = Math.min(420, Math.max(204, spanPx - 12));
+    const fitted = fitPillLabel(fullText, maxPillW);
+    const lx = m.fromX === m.toX ? m.fromX + Math.round(fitted.width / 2) + 8 : Math.round((m.fromX + m.toX) / 2);
+    parts.push(`  <title>${escapeXml(fullTitle)}</title>`);
+    parts.push(`  <rect x="${lx - fitted.width / 2}" y="${m.y - 21}" width="${fitted.width}" height="16" rx="4" fill="${palette.panel}" stroke="${palette.rule}" stroke-width="1"/>`);
+    parts.push(`  <text x="${lx}" y="${m.y - 10}" text-anchor="middle" fill="${palette.mut}" font-family="${FF_MONO}" font-size="9.2">${escapeXml(fitted.text)}</text>`);
     parts.push('</g>');
   }
 
@@ -471,11 +483,12 @@ export function renderStateMachineSvg(
   for (const tr of st.transitions) {
     const d = tr.points.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x} ${pt.y}`).join(' ');
     parts.push(`<path d="${d}" fill="none" stroke="${palette.link}" stroke-width="1.75" marker-end="url(#${p}arrow-info)"/>`);
-    const lbl = truncateText(`${tr.event} ${tr.guardText} ${tr.sideEffectText}`.trim(), 30);
-    const lw = Math.min(180, Math.round(lbl.length * 5.7 + 12));
+    const fullTr = `${tr.event} ${tr.guardText} ${tr.sideEffectText}`.trim();
+    const fitted = fitPillLabel(fullTr, 200);
     labelParts.push('<g class="edge-lbl-g">');
-    labelParts.push(`  <rect x="${tr.labelPos.x - lw / 2}" y="${tr.labelPos.y - 8}" width="${lw}" height="15" rx="4" fill="${palette.panel}" stroke="${palette.rule}" stroke-width="1"/>`);
-    labelParts.push(`  <text x="${tr.labelPos.x}" y="${tr.labelPos.y + 3}" text-anchor="middle" fill="${palette.mut}" font-family="${FF_MONO}" font-size="9.2">${escapeXml(lbl)}</text>`);
+    labelParts.push(`  <title>${escapeXml(`${tr.from} → ${tr.to}: ${fullTr}`)}</title>`);
+    labelParts.push(`  <rect x="${tr.labelPos.x - fitted.width / 2}" y="${tr.labelPos.y - 8}" width="${fitted.width}" height="16" rx="4" fill="${palette.panel}" stroke="${palette.rule}" stroke-width="1"/>`);
+    labelParts.push(`  <text x="${tr.labelPos.x}" y="${tr.labelPos.y + 3}" text-anchor="middle" fill="${palette.mut}" font-family="${FF_MONO}" font-size="9.2">${escapeXml(fitted.text)}</text>`);
     labelParts.push('</g>');
   }
 

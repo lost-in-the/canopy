@@ -97,12 +97,19 @@ export async function buildStaticPanelsForGraph(
         idPrefix: nextPrefix()
       });
       const mmd = toMermaid(fullSlice);
+      const nodeLbl = new Map(fullSlice.nodes.map((n) => [n.id, n.label]));
       panels.push({
         id: allocPanelId('overview'),
         navGroup: 'Architecture',
         label: 'Full Architecture',
         subtitle: `${fullSlice.nodes.length} units · ${fullSlice.edges.length} edges`,
         svg: fullSvg,
+        edges: fullSlice.edges.map((e) => ({
+          from: nodeLbl.get(e.source) ?? e.source,
+          to: nodeLbl.get(e.target) ?? e.target,
+          label: e.label ?? e.via ?? '',
+          meta: [e.async ? 'async' : '', e.status && e.status !== 'existing' ? e.status : ''].filter(Boolean).join(' · ') || undefined
+        })),
         mermaid: mmd.ok ? mmd.mermaid : undefined,
         isDefault: true
       });
@@ -259,6 +266,15 @@ export async function buildStaticPanelsForGraph(
         label: sm.field,
         subtitle: `${sm.values.length} states · ${sm.transitions.length} transitions`,
         svg,
+        edges: sm.transitions.map((tr) => ({
+          from: typeof tr.from === 'string' ? tr.from : Array.isArray(tr.from) ? tr.from.join(', ') : '*',
+          to: tr.to,
+          label: tr.event,
+          meta: [
+            tr.guards?.length ? `[${tr.guards.join(', ')}]` : '',
+            tr.sideEffects?.length ? `→ ${tr.sideEffects.join(', ')}` : ''
+          ].filter(Boolean).join(' ') || undefined
+        })),
         mermaid: mmd.ok ? mmd.mermaid : undefined,
         isDefault: viewFilter === 'state' && panels.length === 0
       });

@@ -17,6 +17,23 @@ export function truncateText(text: string, maxChars: number): string {
   return text.length > maxChars ? `${text.slice(0, maxChars - 1)}…` : text;
 }
 
+/**
+ * Fits a monospace pill label inside `maxWidth` px with comfortable horizontal padding
+ * so characters never touch or clip the rounded pill border.
+ */
+export function fitPillLabel(
+  text: string,
+  maxWidth: number,
+  charWidth = 6.2,
+  padX = 18
+): { text: string; width: number; truncated: boolean } {
+  const maxChars = Math.max(4, Math.floor((maxWidth - padX) / charWidth));
+  const truncated = text.length > maxChars;
+  const fitted = truncated ? truncateText(text, maxChars) : text;
+  const width = Math.min(maxWidth, Math.ceil(fitted.length * charWidth + padX));
+  return { text: fitted, width, truncated };
+}
+
 export function escapeXml(text: string): string {
   return stripIllegalXmlChars(text)
     .replace(/&/g, '&amp;')

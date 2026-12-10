@@ -526,6 +526,44 @@ svg.scene.panning { cursor: grabbing; }
 .edge-lbl-g.status-removed .edge-lbl-txt { fill: var(--c-risk); }
 .edge-lbl-g.highlighted .edge-lbl-bg { stroke: var(--c-select); fill: var(--c-surface); }
 .edge-lbl-g.highlighted .edge-lbl-txt { fill: var(--c-bright); font-weight: 600; }
+.edge-lbl-g.is-truncated { pointer-events: auto; cursor: pointer; }
+.edge-lbl-g.is-truncated:hover .edge-lbl-bg { stroke: var(--c-select); fill: var(--c-surface); }
+.edge-lbl-g.is-truncated:hover .edge-lbl-txt { fill: var(--c-bright); }
+
+/* Floating full-text readout for truncated pills, edges, steps, transitions & cards */
+.hover-readout {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 22;
+  max-width: min(680px, calc(100% - 260px));
+  padding: 6px 11px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--c-surface) 94%, transparent);
+  border: 1px solid var(--c-rule2);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  pointer-events: none;
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+.hover-readout.is-pinned {
+  border-color: var(--c-select);
+}
+.hover-readout .readout-title {
+  color: var(--c-bright);
+  font-family: var(--c-ff-data);
+  font-weight: 600;
+  word-break: break-word;
+}
+.hover-readout .readout-detail {
+  color: var(--c-mut);
+  font-family: var(--c-ff-data);
+  font-size: 10.5px;
+  word-break: break-word;
+}
 
 /* v1.3 Diff background de-emphasis (unchanged context steps back; hover lifts back to 1.0) */
 .node-g.diff-bg { opacity: 0.62; transition: opacity 0.14s ease; }
