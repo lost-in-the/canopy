@@ -140,17 +140,39 @@ Example:
   ]
 }`;
 
+const GUIDE_RECEIPTS = `# Claim-Level Receipts & Agent Interpretation (MCP Division of Labor)
+
+- woods-map stays strictly index-only (typed graph, callers, unknowns, coverage).
+- Agent-authored responsibility/custody threads, intent narratives, and assertion-delta overlays belong in Canopy's authoring/MCP flow anchored to deterministic Woods evidence IDs (never invent static/runtime edges).
+- Attach an optional "receipt" object on any diff operation or flow span to keep structural realization ("ID/edge exists in after graph") distinct from fresh extraction, bounded focus reach, and runtime observation ("Not checked" when absent):
+
+{
+  "receipt": {
+    "snapshot": "woods@5743f5d",
+    "extraction": { "status": "verified", "detail": "clean build matches" },
+    "focusBound": { "status": "bounded_none", "maxHops": 3, "detail": "no row within 3 hops" },
+    "runtime": { "status": "not_checked" },
+    "assertionDelta": "weakened",
+    "provenance": "agent-interpretation"
+  }
+}
+
+Valid check statuses: "verified" | "failed" | "bounded_none" | "stale" | "not_checked".
+Rules enforced by canopy_validate warnings:
+- If "assertionDelta" ("kept" | "weakened" | "not_demonstrated") is set, include "provenance" (e.g. "agent-interpretation").
+- If "runtime.status" is "verified", include "runtime.source" (e.g. test suite or trace ID).`;
+
 export const MCP_TOOLS: McpToolDefinition[] = [
   {
     name: 'canopy_guide',
     description:
-      'Return the concise Canopy authoring schema guide and copy-pasteable JSON templates for canopy.author.v1 graphs, branching flows/scenarios, and canopy.diff.author.v1 proposal diffs.',
+      'Return the concise Canopy authoring schema guide and copy-pasteable JSON templates for canopy.author.v1 graphs, branching flows/scenarios, canopy.diff.author.v1 proposal diffs, and claim-level receipts/interpretation.',
     inputSchema: {
       type: 'object',
       properties: {
         topic: {
           type: 'string',
-          enum: ['all', 'graph', 'flow', 'diff'],
+          enum: ['all', 'graph', 'flow', 'diff', 'receipts'],
           description: 'Which section of the authoring guide to return (default: "all").'
         }
       },
@@ -378,7 +400,8 @@ async function runTool(name: string, args: Record<string, unknown>): Promise<Rec
     if (topic === 'graph') return toolOk(GUIDE_GRAPH);
     if (topic === 'flow') return toolOk(GUIDE_FLOW);
     if (topic === 'diff') return toolOk(GUIDE_DIFF);
-    return toolOk(`${GUIDE_GRAPH}\n\n${GUIDE_FLOW}\n\n${GUIDE_DIFF}`);
+    if (topic === 'receipts') return toolOk(GUIDE_RECEIPTS);
+    return toolOk(`${GUIDE_GRAPH}\n\n${GUIDE_FLOW}\n\n${GUIDE_DIFF}\n\n${GUIDE_RECEIPTS}`);
   }
 
   if (name === 'canopy_validate') {

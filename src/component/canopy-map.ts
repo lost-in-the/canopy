@@ -24,6 +24,7 @@ import {
   draftUpdateNode,
   evaluateFlow,
   fitPillLabel,
+  formatReceiptSummary,
   getPreset,
   GLYPHS,
   GraphIndex,
@@ -2394,8 +2395,11 @@ export class CanopyMapElement extends HTMLElement {
 
     // Draw transaction boundary boxes behind cards & edges
     for (const tx of layout.txBoxes) {
-      this.lanesG.appendChild(svgEl('rect', { x: tx.x, y: tx.y, width: tx.width, height: tx.height, rx: 8, class: 'tx-box' }));
-      this.lanesG.appendChild(svgEl('text', { x: tx.x + 8, y: tx.y + 13, class: 'tx-label' }, tx.label));
+      const txg = svgEl('g', { class: 'tx-box-g' });
+      txg.appendChild(svgEl('title', {}, tx.scopeNote));
+      txg.appendChild(svgEl('rect', { x: tx.x, y: tx.y, width: tx.width, height: tx.height, rx: 8, class: 'tx-box' }));
+      txg.appendChild(svgEl('text', { x: tx.x + 8, y: tx.y + 13, class: 'tx-label' }, tx.label));
+      this.lanesG.appendChild(txg);
     }
 
     // Compute per-node & per-edge wave status (100% readable while paused!)
@@ -2436,8 +2440,11 @@ export class CanopyMapElement extends HTMLElement {
       if (e.label) {
         const fullLabel = e.condition ? `${e.label} [${e.condition}]` : e.label;
         const extraMeta = [
+          e.triggerPhase ? `phase=${e.triggerPhase}` : '',
+          `evidence=${e.evidence}`,
           e.boundary ? `[${e.boundary}]` : '',
-          e.attributes ? Object.entries(e.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
+          e.attributes ? Object.entries(e.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : '',
+          formatReceiptSummary(e.receipt, e.evidence)
         ].filter(Boolean).join(' · ');
         const fullMeta = [fullLabel, extraMeta].filter(Boolean).join(' · ');
         g.appendChild(svgEl('title', {}, fullMeta));
@@ -2737,8 +2744,11 @@ export class CanopyMapElement extends HTMLElement {
     this.sceneBounds = { width: seq.width, height: seq.height };
 
     for (const tx of seq.txBoxes) {
-      this.lanesG.appendChild(svgEl('rect', { x: tx.x, y: tx.y, width: tx.width, height: tx.height, rx: 6, class: 'tx-box' }));
-      this.lanesG.appendChild(svgEl('text', { x: tx.x + 8, y: tx.y + 13, class: 'tx-label' }, tx.label));
+      const txg = svgEl('g', { class: 'tx-box-g' });
+      txg.appendChild(svgEl('title', {}, tx.scopeNote));
+      txg.appendChild(svgEl('rect', { x: tx.x, y: tx.y, width: tx.width, height: tx.height, rx: 6, class: 'tx-box' }));
+      txg.appendChild(svgEl('text', { x: tx.x + 8, y: tx.y + 13, class: 'tx-label' }, tx.label));
+      this.lanesG.appendChild(txg);
     }
 
     for (const a of seq.actors) {
@@ -2769,8 +2779,11 @@ export class CanopyMapElement extends HTMLElement {
       const tags = [m.condition ? `[${m.condition}]` : '', m.repeat ?? ''].filter(Boolean).join(' ');
       const text = `${m.seq}. ${m.label}${tags ? ` ${tags}` : ''}`;
       const extraMeta = [
+        m.triggerPhase ? `phase=${m.triggerPhase}` : '',
+        `evidence=${m.evidence}`,
         m.boundary ? `[${m.boundary}]` : '',
-        m.attributes ? Object.entries(m.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
+        m.attributes ? Object.entries(m.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : '',
+        formatReceiptSummary(m.receipt, m.evidence)
       ].filter(Boolean).join(' · ');
       const fullMeta = [text, extraMeta].filter(Boolean).join(' · ');
       const spanPx = m.fromX === m.toX ? 240 : Math.abs(m.toX - m.fromX);
@@ -4197,15 +4210,26 @@ export class CanopyMapElement extends HTMLElement {
         this.renderOverlayBar();
       });
       const activeStep = this.flowOverlayStepIdx >= 0 ? r.drawnSteps[this.flowOverlayStepIdx] : null;
+      const unmatchedPreview = r.unmatchedReasons.length > 0
+        ? ` (${r.unmatchedReasons.length} unmatched: ${r.unmatchedReasons.slice(0, 2).map((u) => `#${u.position} ${u.reason}`).join('; ')}${r.unmatchedReasons.length > 2 ? '…' : ''})`
+        : '';
+      const truncNote = r.truncated ? ' · truncated' : '';
       const statusTxt = activeStep
         ? `Step ${activeStep.position}/${r.total}: ${activeStep.identifier}`
-        : `${r.drawnSteps.length}/${r.total} steps drawn${r.unmatchedSteps.length > 0 ? ` (${r.unmatchedSteps.length} outside slice)` : ''}`;
+        : `${r.drawnSteps.length}/${r.total} steps drawn${unmatchedPreview}${truncNote}`;
+      const statusEl = h('span', {
+        class: 'ov-text',
+        'data-ov-status': 'flow',
+        ...(r.unmatchedReasons.length > 0
+          ? { title: r.unmatchedReasons.map((u) => `Step ${u.position}${u.identifier ? ` (${u.identifier})` : ''}: ${u.reason}`).join('\n') }
+          : {})
+      }, statusTxt);
       left.append(
         h('span', { class: 'ov-pill kind-flow' }, `Flow: ${r.route ?? r.entryPoint}`),
         playBtn,
         prevBtn,
         nextBtn,
-        h('span', { class: 'ov-text', 'data-ov-status': 'flow' }, statusTxt)
+        statusEl
       );
     } else if (this.timelineCommits) {
       const commits = this.timelineCommits;
@@ -4297,6 +4321,28 @@ export class CanopyMapElement extends HTMLElement {
           )
         );
       }
+
+      const ops = this.activeDiff.operations;
+      const runtimeChecked = ops.filter((op) => op.receipt?.runtime && op.receipt.runtime.status !== 'not_checked');
+      const runtimeVerified = runtimeChecked.filter((op) => op.receipt?.runtime?.status === 'verified').length;
+      const runtimeFailed = runtimeChecked.filter((op) => op.receipt?.runtime?.status === 'failed').length;
+      const rtLabel =
+        runtimeChecked.length === 0
+          ? 'Runtime: Not checked'
+          : runtimeFailed > 0
+            ? `Runtime: ${runtimeFailed} failed`
+            : `Runtime: ${runtimeVerified}/${ops.length} verified`;
+      left.append(
+        h(
+          'span',
+          {
+            class: `ov-metric ${runtimeFailed > 0 ? 'm-warn' : runtimeChecked.length > 0 && runtimeVerified === ops.length ? 'm-good' : 'm-neutral'}`,
+            'data-receipt-summary': 'runtime',
+            title: 'Structural diff delta is separate from fresh extraction and independent runtime observation.'
+          },
+          rtLabel
+        )
+      );
 
       if (this.currentSlice.viewKind === 'overview') {
         const diffTargetContainer = this.findPrimaryDiffContainer();

@@ -97,6 +97,16 @@ describe('Canopy MCP stdio server', () => {
     const text = (guide?.result as { content: Array<{ text: string }> }).content[0]!.text;
     expect(text).toContain('scenarios');
     expect(text).toContain('spans');
+
+    const receiptGuide = await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'canopy_guide', arguments: { topic: 'receipts' } }
+    });
+    const receiptText = (receiptGuide?.result as { content: Array<{ text: string }> }).content[0]!.text;
+    expect(receiptText).toContain('agent-interpretation');
+    expect(receiptText).toContain('assertionDelta');
   });
 
   it('validates inline graphs & diffs, resolves group keys via meta.groups, warns on unknown span properties, and exports HTML/SVG/Mermaid', async () => {
@@ -174,6 +184,53 @@ describe('Canopy MCP stdio server', () => {
     });
     expect((badScenario?.result as { isError?: boolean }).isError).toBe(true);
     expect((badScenario?.result as { content: Array<{ text: string }> }).content[0]!.text).toContain('retry');
+
+    // Claim-level receipt compilation + validation warnings (missing provenance / runtime.source)
+    const receiptDiff = {
+      ...SAMPLE_DIFF,
+      operations: [
+        {
+          op: 'add_node',
+          key: 'dlq',
+          kind: 'database',
+          label: 'Dead Letter DB',
+          group: 'data',
+          receipt: {
+            snapshot: 'woods@5743f5d',
+            extraction: { status: 'verified', detail: 'clean build' },
+            focusBound: { status: 'bounded_none', maxHops: 3 },
+            runtime: { status: 'verified' },
+            assertionDelta: 'weakened'
+          }
+        }
+      ]
+    };
+    const valReceipt = await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 15,
+      method: 'tools/call',
+      params: { name: 'canopy_validate', arguments: { document: receiptDiff, baseDocument: SAMPLE_GRAPH } }
+    });
+    const valReceiptBody = JSON.parse((valReceipt?.result as { content: Array<{ text: string }> }).content[0]!.text);
+    expect(valReceiptBody.ok).toBe(true);
+    expect(valReceiptBody.warnings.some((w: { message: string }) => w.message.includes('provenance'))).toBe(true);
+    expect(valReceiptBody.warnings.some((w: { message: string }) => w.message.includes('observation source'))).toBe(true);
+
+    // Export HTML with claim-level receipts preserved and explicit "No row within bounds" / "weakened"
+    const receiptHtmlOut = join(dir, 'receipts.html');
+    await handleMcpMessage({
+      jsonrpc: '2.0',
+      id: 16,
+      method: 'tools/call',
+      params: {
+        name: 'canopy_export',
+        arguments: { document: SAMPLE_GRAPH, diffDocument: receiptDiff, format: 'html', outPath: receiptHtmlOut }
+      }
+    });
+    const receiptHtml = readFileSync(receiptHtmlOut, 'utf8');
+    expect(receiptHtml).toContain('No row within bounds');
+    expect(receiptHtml).toContain('assertion: weakened');
+    expect(receiptHtml).toContain('woods@5743f5d');
   });
 
   it('runs end-to-end as a stdio subprocess via `canopy mcp`', () => {

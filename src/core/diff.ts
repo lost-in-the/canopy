@@ -5,8 +5,11 @@ import type {
   ArchEdge,
   ArchGraphV1,
   ArchNode,
+  ClaimCheckRecord,
+  ClaimReceipt,
   DiffNote,
   DiffScorecard,
+  EvidenceKind,
   OpApplyResult,
   OpVerifyResult,
   VerifyDiffResult
@@ -595,6 +598,24 @@ export function verifyDiff(baseGraph: ArchGraphV1, diff: ArchDiffV1, newGraph: A
     }
   }
 
+  // Attach explicit structuralBasis and claim-level receipt to each verification row
+  // without altering what structural "realized" means.
+  const opById = new Map(diff.operations.map((op) => [op.opId, op]));
+  for (const r of results) {
+    const srcOp = opById.get(r.opId);
+    r.structuralBasis =
+      r.op === 'add_note'
+        ? 'note_only'
+        : r.op === 'update_node' || r.op === 'move_node'
+          ? 'property_match'
+          : r.op === 'add_edge' || r.op === 'remove_edge' || r.op === 'rewire_edge'
+            ? 'edge_match'
+            : 'id_match';
+    if (srcOp?.receipt) {
+      r.receipt = srcOp.receipt;
+    }
+  }
+
   const summary = {
     realized: results.filter((r) => r.status === 'realized').length,
     unrealized: results.filter((r) => r.status === 'unrealized').length,
@@ -723,4 +744,45 @@ export function computeDiffScorecard(
     reverseBlastBefore: syncReverseBlast(baseGraph, focusId, 2),
     reverseBlastAfter: syncReverseBlast(appliedGraph, focusId, 2)
   };
+}
+
+/** Formats a single claim-level check record, explicitly returning "Not checked" when absent. */
+export function formatClaimCheck(record?: ClaimCheckRecord): string {
+  if (!record || record.status === 'not_checked') return 'Not checked';
+  const base =
+    record.status === 'verified'
+      ? 'Verified'
+      : record.status === 'failed'
+        ? 'Failed'
+        : record.status === 'bounded_none'
+          ? 'No row within bounds'
+          : 'Stale';
+  const extras = [
+    record.maxHops !== undefined ? `≤${record.maxHops} hops` : '',
+    record.source ?? '',
+    record.detail ?? ''
+  ].filter(Boolean);
+  return extras.length > 0 ? `${base} (${extras.join(' · ')})` : base;
+}
+
+/** Formats a concise claim-level receipt readout keeping structural realization separate from runtime checks. */
+export function formatReceiptSummary(receipt?: ClaimReceipt, evidence?: EvidenceKind): string {
+  const parts: string[] = [];
+  if (receipt?.snapshot) parts.push(`Snapshot: ${receipt.snapshot}`);
+  if (receipt?.extraction) parts.push(`Extraction: ${formatClaimCheck(receipt.extraction)}`);
+  if (receipt?.focusBound) parts.push(`Focus: ${formatClaimCheck(receipt.focusBound)}`);
+  const runtimeTxt =
+    receipt?.runtime
+      ? formatClaimCheck(receipt.runtime)
+      : evidence === 'runtime'
+        ? 'Observed (runtime span)'
+        : 'Not checked';
+  parts.push(`Runtime: ${runtimeTxt}`);
+  if (receipt?.assertionDelta) {
+    const prov = receipt.provenance ? ` [${receipt.provenance}]` : '';
+    parts.push(`Assertion: ${receipt.assertionDelta}${prov}`);
+  } else if (receipt?.provenance) {
+    parts.push(`Provenance: ${receipt.provenance}`);
+  }
+  return parts.join(' · ');
 }

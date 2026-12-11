@@ -1,3 +1,4 @@
+import { formatClaimCheck } from './diff.ts';
 import { evaluateFlow } from './flow.ts';
 import { compareCodePoints, sanitizeMermaidId } from './ids.ts';
 import type { ArchDiffV1, ArchFlow, ArchGraphV1, ArchSliceV1, ArchStateMachine, FlowSpan, VerifyDiffResult } from './types.ts';
@@ -341,11 +342,12 @@ export function toMarkdown(
 
   if (opts.diff && opts.diff.operations.length > 0) {
     parts.push(`#### Proposal: ${mdSafeText(opts.diff.title)}`, '');
-    parts.push('| Op ID | Operation | Rationale |');
-    parts.push('| :--- | :--- | :--- |');
+    parts.push('| Op ID | Operation | Rationale | Runtime Check |');
+    parts.push('| :--- | :--- | :--- | :--- |');
     for (const op of opts.diff.operations) {
       const rationale = mdSafeText(op.rationale ?? (op.op === 'add_note' ? op.text : '—'));
-      parts.push(`| ${mdInlineCode(op.opId)} | ${mdInlineCode(op.op)} | ${rationale} |`);
+      const rt = mdSafeText(formatClaimCheck(op.receipt?.runtime));
+      parts.push(`| ${mdInlineCode(op.opId)} | ${mdInlineCode(op.op)} | ${rationale} | ${rt} |`);
     }
     parts.push('');
   }
@@ -355,13 +357,16 @@ export function toMarkdown(
     parts.push(
       `#### Verification (${mdInlineCode(opts.verify.baseGeneration)} → ${mdInlineCode(opts.verify.newGeneration)}): ${opts.verify.allRealized ? 'ALL REALIZED' : 'INCOMPLETE'}`,
       '',
+      '> Structural check only (ID/edge/property presence in after graph). Separate from fresh extraction, bounded focus reach, and runtime observation.',
+      '',
       `Realized: **${s.realized}** · Partial: **${s.partial}** · Unrealized: **${s.unrealized}** · Notes: **${s.info}**`,
       '',
-      '| Op ID | Operation | Status | Detail |',
-      '| :--- | :--- | :--- | :--- |'
+      '| Op ID | Operation | Structural | Runtime Check | Detail |',
+      '| :--- | :--- | :--- | :--- | :--- |'
     );
     for (const r of opts.verify.results) {
-      parts.push(`| ${mdInlineCode(r.opId)} | ${mdInlineCode(r.op)} | **${mdSafeText(r.status)}** | ${mdSafeText(r.detail)} |`);
+      const rt = mdSafeText(formatClaimCheck(r.receipt?.runtime));
+      parts.push(`| ${mdInlineCode(r.opId)} | ${mdInlineCode(r.op)} | **${mdSafeText(r.status)}** | ${rt} | ${mdSafeText(r.detail)} |`);
     }
     parts.push('');
   }

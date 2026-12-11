@@ -307,7 +307,7 @@ export function collectGraphWarnings(graph: ArchGraphV1): ValidationIssue[] {
   const ALLOWED_SPAN_KEYS = new Set([
     'id', 'parentId', 'order', 'from', 'to', 'kind', 'label', 'boundary',
     'triggerPhase', 'fragment', 'condition', 'branch', 'links', 'repeat',
-    'scenarioIds', 'startMs', 'durationMs', 'attributes', 'evidence'
+    'scenarioIds', 'startMs', 'durationMs', 'attributes', 'receipt', 'evidence'
   ]);
   const SPAN_KEY_HINTS: Record<string, string> = {
     scenarioId: 'scenarioIds',
@@ -368,10 +368,34 @@ export function collectGraphWarnings(graph: ArchGraphV1): ValidationIssue[] {
           message: `span condition "${sp.condition}" is not defined in any scenario.conditions (scenarios will not filter this span)`
         });
       }
+      if (isObject(sp.receipt)) {
+        collectReceiptWarnings(`$.flows[${fIdx}].spans[${sIdx}].receipt`, sp.receipt, warnings);
+      }
     }
   }
 
   return warnings;
+}
+
+function collectReceiptWarnings(path: string, receipt: Record<string, unknown>, warnings: ValidationIssue[]): void {
+  if (typeof receipt.assertionDelta === 'string' && receipt.assertionDelta.length > 0) {
+    const prov = typeof receipt.provenance === 'string' ? receipt.provenance.trim() : '';
+    if (!prov) {
+      warnings.push({
+        path: `${path}.provenance`,
+        message: `assertionDelta "${receipt.assertionDelta}" should include a provenance tag (e.g. "agent-interpretation") so interpretation stays distinct from indexed facts`
+      });
+    }
+  }
+  if (isObject(receipt.runtime) && receipt.runtime.status === 'verified') {
+    const src = typeof receipt.runtime.source === 'string' ? receipt.runtime.source.trim() : '';
+    if (!src) {
+      warnings.push({
+        path: `${path}.runtime.source`,
+        message: 'runtime receipt with status="verified" should name its observation source (e.g. test suite or trace ID)'
+      });
+    }
+  }
 }
 
 /**
@@ -418,6 +442,9 @@ export function collectDiffWarnings(diff: ArchDiffV1, baseGraph?: ArchGraphV1 | 
       }
     } else if (op.op === 'merge_nodes') {
       checkCluster(`$.operations[${idx}].into.memberships.domainCluster`, op.into?.memberships?.domainCluster);
+    }
+    if (isObject(op.receipt)) {
+      collectReceiptWarnings(`$.operations[${idx}].receipt`, op.receipt as Record<string, unknown>, warnings);
     }
   }
 

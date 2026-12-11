@@ -1,3 +1,4 @@
+import { formatReceiptSummary } from '../core/diff.ts';
 import {
   layoutFlowLanes,
   layoutFlowSequence,
@@ -330,8 +331,11 @@ export function renderFlowLanesSvg(
   }
 
   for (const tx of layout.txBoxes) {
-    parts.push(`<rect x="${tx.x}" y="${tx.y}" width="${tx.width}" height="${tx.height}" rx="8" fill="${palette.mod}" fill-opacity="0.09" stroke="${palette.mod}" stroke-width="1.2" stroke-dasharray="5 3"/>`);
-    parts.push(`<text x="${tx.x + 8}" y="${tx.y + 13}" fill="${palette.mod}" font-family="${FF_MONO}" font-size="9" font-weight="700">${escapeXml(tx.label)}</text>`);
+    parts.push('<g class="tx-box-g">');
+    parts.push(`  <title>${escapeXml(tx.scopeNote)}</title>`);
+    parts.push(`  <rect x="${tx.x}" y="${tx.y}" width="${tx.width}" height="${tx.height}" rx="8" fill="${palette.mod}" fill-opacity="0.09" stroke="${palette.mod}" stroke-width="1.2" stroke-dasharray="5 3"/>`);
+    parts.push(`  <text x="${tx.x + 8}" y="${tx.y + 13}" fill="${palette.mod}" font-family="${FF_MONO}" font-size="9" font-weight="700">${escapeXml(tx.label)}</text>`);
+    parts.push('</g>');
   }
 
   const labelParts: string[] = [];
@@ -351,8 +355,11 @@ export function renderFlowLanesSvg(
       const fullLabel = e.condition ? `${e.label} [${e.condition}]` : e.label;
       const fullTitle = [
         fullLabel,
+        e.triggerPhase ? `phase=${e.triggerPhase}` : '',
+        `evidence=${e.evidence}`,
         e.boundary ? `[${e.boundary}]` : '',
-        e.attributes ? Object.entries(e.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
+        e.attributes ? Object.entries(e.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : '',
+        formatReceiptSummary(e.receipt, e.evidence)
       ].filter(Boolean).join(' · ');
       const fitted = fitPillLabel(fullLabel, 196);
       labelParts.push(`<g class="edge-lbl-g"${op}>`);
@@ -409,8 +416,11 @@ export function renderSequenceSvg(
   const parts: string[] = [svgHeader(seq.width, seq.height, palette, idPrefix)];
 
   for (const tx of seq.txBoxes) {
-    parts.push(`<rect x="${tx.x}" y="${tx.y}" width="${tx.width}" height="${tx.height}" rx="6" fill="${palette.mod}" fill-opacity="0.09" stroke="${palette.mod}" stroke-width="1.2" stroke-dasharray="5 3"/>`);
-    parts.push(`<text x="${tx.x + 8}" y="${tx.y + 13}" fill="${palette.mod}" font-family="${FF_MONO}" font-size="9" font-weight="700">${escapeXml(tx.label)}</text>`);
+    parts.push('<g class="tx-box-g">');
+    parts.push(`  <title>${escapeXml(tx.scopeNote)}</title>`);
+    parts.push(`  <rect x="${tx.x}" y="${tx.y}" width="${tx.width}" height="${tx.height}" rx="6" fill="${palette.mod}" fill-opacity="0.09" stroke="${palette.mod}" stroke-width="1.2" stroke-dasharray="5 3"/>`);
+    parts.push(`  <text x="${tx.x + 8}" y="${tx.y + 13}" fill="${palette.mod}" font-family="${FF_MONO}" font-size="9" font-weight="700">${escapeXml(tx.label)}</text>`);
+    parts.push('</g>');
   }
 
   for (const a of seq.actors) {
@@ -446,8 +456,11 @@ export function renderSequenceSvg(
     const fullText = `${m.seq}. ${m.label}${tags ? ` ${tags}` : ''}`;
     const fullTitle = [
       fullText,
+      m.triggerPhase ? `phase=${m.triggerPhase}` : '',
+      `evidence=${m.evidence}`,
       m.boundary ? `[${m.boundary}]` : '',
-      m.attributes ? Object.entries(m.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : ''
+      m.attributes ? Object.entries(m.attributes).map(([k, v]) => `${k}=${String(v)}`).join(' · ') : '',
+      formatReceiptSummary(m.receipt, m.evidence)
     ].filter(Boolean).join(' · ');
     const spanPx = m.fromX === m.toX ? 240 : Math.abs(m.toX - m.fromX);
     const maxPillW = Math.min(420, Math.max(204, spanPx - 12));

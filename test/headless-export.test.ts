@@ -179,6 +179,9 @@ describe('Phase 3: Pure-Node Headless SVG Renderer & Zero-JS Static HTML Docs', 
       const mapHtml = readFileSync(join(tmpOut, 'maps/checkout-fulfillment.html'), 'utf8');
       expect(mapHtml).toContain('Why Transactional Outbox?');
       expect(mapHtml).toContain('Introduce Inventory Reservation Cache');
+      expect(mapHtml).toContain('Structural graph delta');
+      expect(mapHtml).toContain('Not checked');
+      expect(mapHtml).toContain('runtime execution: Not checked');
       expect(mapHtml).not.toMatch(/<script\b/i);
     } finally {
       rmSync(tmpOut, { recursive: true, force: true });

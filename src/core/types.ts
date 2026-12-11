@@ -6,6 +6,36 @@ export type NodeStatus = 'existing' | 'proposed' | 'modified' | 'removed';
 export type SliceViewKind = 'overview' | 'full' | 'container' | 'neighborhood' | 'path' | 'flow' | 'sequence' | 'state';
 export type DefaultArchitectureView = 'auto' | 'flat' | 'grouped';
 
+/** Status of an independent verification check attached to a claim (separate from structural "realized"). */
+export type ClaimCheckState = 'verified' | 'failed' | 'bounded_none' | 'stale' | 'not_checked';
+
+export interface ClaimCheckRecord {
+  status: ClaimCheckState;
+  detail?: string;
+  source?: string;
+  maxHops?: number;
+}
+
+/**
+ * Claim-level receipt attached to a proposal operation or flow span.
+ * Keeps structural realization ("ID/edge exists in after graph") distinct from
+ * fresh extraction, bounded focus reach, runtime observation, and agent interpretation.
+ */
+export interface ClaimReceipt {
+  /** Producer/snapshot identity (e.g. "woods@5743f5d", "git:abc123") */
+  snapshot?: string;
+  /** Fresh-extraction / clean-build comparison status */
+  extraction?: ClaimCheckRecord;
+  /** Bounded focus / reverse-reach query status */
+  focusBound?: ClaimCheckRecord;
+  /** Independent runtime / test observation status (renders as "Not checked" when absent) */
+  runtime?: ClaimCheckRecord;
+  /** Optional assertion-delta tag for agent-authored PR reviews */
+  assertionDelta?: 'kept' | 'weakened' | 'not_demonstrated';
+  /** Explicit provenance tag when agent-authored (e.g. "agent-interpretation") */
+  provenance?: string;
+}
+
 export interface ArchAnnotation {
   id: string;
   title?: string;
@@ -82,6 +112,7 @@ export interface FlowSpan {
   startMs?: number;
   durationMs?: number;
   attributes?: Record<string, string | number | boolean>;
+  receipt?: ClaimReceipt;
   evidence: EvidenceKind;
 }
 
@@ -258,6 +289,7 @@ export type DiffOperation =
       op: 'add_node';
       node: Omit<ArchNode, 'status'>;
       rationale?: string;
+      receipt?: ClaimReceipt;
     }
   | {
       opId: string;
@@ -266,6 +298,7 @@ export type DiffOperation =
       expect?: { identifier?: string; type?: string };
       patch: AllowedNodePatch;
       rationale?: string;
+      receipt?: ClaimReceipt;
     }
   | {
       opId: string;
@@ -273,6 +306,7 @@ export type DiffOperation =
       nodeId: string;
       cascade?: 'edges' | 'fail';
       rationale?: string;
+      receipt?: ClaimReceipt;
     }
   | {
       opId: string;
@@ -282,12 +316,14 @@ export type DiffOperation =
       expect?: { parentGroup?: string | null };
       newParentGroup: string;
       rationale?: string;
+      receipt?: ClaimReceipt;
     }
   | {
       opId: string;
       op: 'add_edge';
       edge: Omit<ArchEdge, 'status'>;
       rationale?: string;
+      receipt?: ClaimReceipt;
     }
   | {
       opId: string;
@@ -295,6 +331,7 @@ export type DiffOperation =
       edgeId: string;
       expect?: { source?: string; target?: string };
       rationale?: string;
+      receipt?: ClaimReceipt;
     }
   | {
       opId: string;
@@ -306,6 +343,7 @@ export type DiffOperation =
       newVia?: string;
       newAsync?: boolean;
       rationale?: string;
+      receipt?: ClaimReceipt;
     }
   | {
       opId: string;
@@ -315,6 +353,7 @@ export type DiffOperation =
       edgeAssignment?: Record<string, { newSource?: string; newTarget?: string }>;
       removeSource?: boolean;
       rationale?: string;
+      receipt?: ClaimReceipt;
     }
   | {
       opId: string;
@@ -322,6 +361,7 @@ export type DiffOperation =
       sourceIds: string[];
       into: Omit<ArchNode, 'status'>;
       rationale?: string;
+      receipt?: ClaimReceipt;
     }
   | {
       opId: string;
@@ -330,6 +370,7 @@ export type DiffOperation =
       text: string;
       opRef?: string;
       rationale?: string;
+      receipt?: ClaimReceipt;
     };
 
 export interface ArchDiffV1 {
@@ -368,6 +409,10 @@ export interface OpVerifyResult {
   op: DiffOperation['op'];
   status: 'realized' | 'unrealized' | 'partial' | 'info';
   detail: string;
+  /** Explicitly separates what verifyDiff checked (structural graph delta) from external receipts. */
+  structuralBasis?: 'id_match' | 'edge_match' | 'property_match' | 'note_only';
+  /** Claim-level receipt carried from the operation (runtime/extraction/focusBound default to "Not checked" when absent). */
+  receipt?: ClaimReceipt;
 }
 
 export interface VerifyDiffResult {
@@ -482,11 +527,22 @@ export interface ArchFlowOverlayStep {
   operations?: string[];
 }
 
+export interface ArchFlowOverlayUnmatched {
+  position: number;
+  identifier?: string;
+  type?: string;
+  reason: string;
+}
+
 export interface ArchFlowOverlay {
   entryPoint: string;
   route?: string;
   total: number;
   steps: ArchFlowOverlayStep[];
+  /** Preserved reasons for steps that could not be matched or drawn (upstream producer or slice resolution). */
+  unmatched?: ArchFlowOverlayUnmatched[];
+  /** True when the producer capped flow expansion (e.g. STEP_LIMIT). */
+  truncated?: boolean;
 }
 
 export interface ArchTimelineCommit {

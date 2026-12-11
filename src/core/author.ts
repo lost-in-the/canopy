@@ -9,6 +9,7 @@ import type {
   ArchGraphV1,
   ArchNode,
   ArchStateMachine,
+  ClaimReceipt,
   DefaultArchitectureView,
   DiffOperation,
   EvidenceKind,
@@ -75,6 +76,7 @@ export interface AuthoringFlowStepInput {
   startMs?: number;
   durationMs?: number;
   attributes?: FlowSpan['attributes'];
+  receipt?: ClaimReceipt;
   evidence?: EvidenceKind;
 }
 
@@ -128,6 +130,7 @@ export interface AuthoringDiffOpInput {
   opId?: string;
   op: DiffOperation['op'];
   rationale?: string;
+  receipt?: ClaimReceipt;
   // add_node / split_node / merge_nodes
   key?: string;
   identifier?: string;
@@ -599,6 +602,7 @@ export function compileAuthoringDoc(input: unknown): CompileGraphResult {
             ...(st.startMs !== undefined ? { startMs: st.startMs } : {}),
             ...(st.durationMs !== undefined ? { durationMs: st.durationMs } : {}),
             ...(st.attributes ? { attributes: st.attributes } : {}),
+            ...(st.receipt ? { receipt: st.receipt } : {}),
             evidence: st.evidence ?? 'declared'
           });
         }
@@ -886,6 +890,8 @@ export function compileAuthoringDiff(
     const opPath = `$.operations[${idx}]`;
     const opId = typeof raw.opId === 'string' && raw.opId.trim() ? raw.opId.trim() : `op_${idx + 1}`;
     const rationale = typeof raw.rationale === 'string' ? raw.rationale : undefined;
+    const receipt = isObject(raw.receipt) ? (raw.receipt as ClaimReceipt) : undefined;
+    const opBeforeLen = operations.length;
 
     switch (raw.op) {
       case 'add_node': {
@@ -1079,6 +1085,9 @@ export function compileAuthoringDiff(
       }
       default:
         issues.push({ path: `${opPath}.op`, message: `unknown diff op "${String((raw as Record<string, unknown>).op)}"` });
+    }
+    if (receipt && operations.length > opBeforeLen) {
+      operations[operations.length - 1]!.receipt = receipt;
     }
   }
 

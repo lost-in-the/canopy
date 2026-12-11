@@ -1,5 +1,6 @@
+import { formatClaimCheck } from '../core/diff.ts';
 import { escapeXml } from '../core/svg-primitives.ts';
-import type { ArchAnnotation, ArchDiffV1, ArchFlow, ArchGraphV1, DiffScorecard, FlowSpan } from '../core/types.ts';
+import type { ArchAnnotation, ArchDiffV1, ArchFlow, ArchGraphV1, ClaimReceipt, DiffScorecard, EvidenceKind, FlowSpan } from '../core/types.ts';
 
 export interface StaticHtmlPanel {
   id: string;
@@ -14,8 +15,11 @@ export interface StaticHtmlPanel {
     to: string;
     label: string;
     kind: FlowSpan['kind'];
+    evidence?: EvidenceKind;
+    triggerPhase?: string;
     boundary?: string;
     attributes?: Record<string, string | number | boolean>;
+    receipt?: ClaimReceipt;
   }>;
   edges?: Array<{
     from: string;
@@ -355,9 +359,21 @@ function renderAnnotationsHtml(annotations: ArchAnnotation[], nodeLabels: Record
 
 function renderScorecardHtml(diff: ArchDiffV1, scorecard: DiffScorecard): string {
   const fmtDelta = (v: number) => `${v >= 0 ? '+' : ''}${v}`;
+  const opRows = diff.operations.map((op) => {
+    const ext = formatClaimCheck(op.receipt?.extraction);
+    const focus = formatClaimCheck(op.receipt?.focusBound);
+    const rt = formatClaimCheck(op.receipt?.runtime);
+    const noteParts = [
+      op.receipt?.assertionDelta ? `assertion: ${op.receipt.assertionDelta}` : '',
+      op.receipt?.provenance ? `[${op.receipt.provenance}]` : '',
+      op.receipt?.snapshot ? `snapshot: ${op.receipt.snapshot}` : ''
+    ].filter(Boolean);
+    return `      <tr><td><code>${escapeXml(op.opId)}</code></td><td><code>${escapeXml(op.op)}</code></td><td>${escapeXml(ext)}</td><td>${escapeXml(focus)}</td><td>${escapeXml(rt)}</td><td>${noteParts.length > 0 ? escapeXml(noteParts.join(' · ')) : '—'}</td></tr>`;
+  });
   return [
     '<details class="doc-details" open>',
     `  <summary>Proposal Diff Scorecard: ${escapeXml(diff.title)} (${diff.operations.length} ops)</summary>`,
+    '  <p class="panel-sub">Structural graph delta (bounded 2-hop sync reach); separate from fresh extraction and independent runtime observation.</p>',
     '  <table class="doc-table">',
     '    <thead><tr><th>Metric</th><th>Value / Delta</th></tr></thead>',
     '    <tbody>',
@@ -366,9 +382,13 @@ function renderScorecardHtml(diff: ArchDiffV1, scorecard: DiffScorecard): string
     `      <tr><td>Cross-boundary edges delta</td><td>${fmtDelta(scorecard.crossBoundaryDelta)}</td></tr>`,
     `      <tr><td>Nodes added / removed</td><td>+${scorecard.nodesAdded} / -${scorecard.nodesRemoved}</td></tr>`,
     ...(scorecard.focusLabel
-      ? [`      <tr><td>2-hop reverse blast (${escapeXml(scorecard.focusLabel)})</td><td>${scorecard.reverseBlastBefore} &rarr; ${scorecard.reverseBlastAfter}</td></tr>`]
+      ? [`      <tr><td>2-hop reverse sync blast (${escapeXml(scorecard.focusLabel)})</td><td>${scorecard.reverseBlastBefore} &rarr; ${scorecard.reverseBlastAfter}</td></tr>`]
       : []),
     '    </tbody>',
+    '  </table>',
+    '  <table class="doc-table">',
+    '    <thead><tr><th>Op ID</th><th>Structural Op</th><th>Extraction</th><th>Focus Bound</th><th>Runtime Check</th><th>Receipts / Provenance</th></tr></thead>',
+    `    <tbody>\n${opRows.join('\n')}\n    </tbody>`,
     '  </table>',
     '</details>'
   ].join('\n');
@@ -381,13 +401,22 @@ function renderStepsTableHtml(steps: NonNullable<StaticHtmlPanel['steps']>): str
       ? Object.entries(s.attributes).map(([k, v]) => `<code>${escapeXml(k)}=${escapeXml(String(v))}</code>`).join(' · ')
       : '';
     const bnd = s.boundary ? `<code>${escapeXml(s.boundary)}</code>` : '';
-    return `<tr><td>${s.seq}</td><td>${escapeXml(s.from)} &rarr; ${escapeXml(s.to)}</td><td>${escapeXml(s.label)}</td><td>${bnd}</td><td>${attrs}</td></tr>`;
+    const evPhase = [
+      s.evidence ? `<code>${escapeXml(s.evidence)}</code>` : '',
+      s.triggerPhase ? `<code>${escapeXml(s.triggerPhase)}</code>` : ''
+    ].filter(Boolean).join(' · ');
+    const rt = s.receipt?.runtime
+      ? formatClaimCheck(s.receipt.runtime)
+      : s.evidence === 'runtime'
+        ? 'Observed (runtime span)'
+        : 'Not checked';
+    return `<tr><td>${s.seq}</td><td>${escapeXml(s.from)} &rarr; ${escapeXml(s.to)}</td><td>${escapeXml(s.label)}</td><td>${evPhase || '—'}</td><td>${bnd || '—'}</td><td>${escapeXml(rt)}</td><td>${attrs || '—'}</td></tr>`;
   });
   return [
     '<details class="doc-details">',
-    `  <summary>Step Details &amp; Attributes (${steps.length} steps)</summary>`,
+    `  <summary>Step Details, Evidence &amp; Receipts (${steps.length} steps)</summary>`,
     '  <table class="doc-table">',
-    '    <thead><tr><th>#</th><th>Call</th><th>Full Label</th><th>Boundary</th><th>Attributes</th></tr></thead>',
+    '    <thead><tr><th>#</th><th>Call</th><th>Full Label</th><th>Evidence / Phase</th><th>Boundary</th><th>Runtime Check</th><th>Attributes</th></tr></thead>',
     `    <tbody>\n${rows.join('\n')}\n    </tbody>`,
     '  </table>',
     '</details>'
@@ -577,7 +606,10 @@ export function buildFlowStepRows(_flow: ArchFlow, graph: ArchGraphV1, spans: Fl
     to: labelMap.get(sp.to) ?? sp.to,
     label: sp.label ?? sp.triggerPhase ?? sp.kind,
     kind: sp.kind,
+    evidence: sp.evidence,
+    triggerPhase: sp.triggerPhase,
     boundary: sp.boundary,
-    attributes: sp.attributes
+    attributes: sp.attributes,
+    receipt: sp.receipt
   }));
 }

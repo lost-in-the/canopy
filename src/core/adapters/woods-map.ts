@@ -776,6 +776,7 @@ export interface WoodsMapFlowOverlayPayload {
   entry_point: string;
   route?: string | null;
   total?: number;
+  truncated?: boolean;
   steps?: Array<{
     position: number;
     identifier: string;
@@ -783,6 +784,12 @@ export interface WoodsMapFlowOverlayPayload {
     from?: [string, string] | null;
     to?: [string, string] | null;
     operations?: string[];
+  }>;
+  unmatched?: Array<{
+    position: number;
+    identifier?: string;
+    type?: string;
+    reason: string;
   }>;
 }
 
@@ -795,11 +802,23 @@ export function fromWoodsMapFlowOverlay(raw: WoodsMapFlowOverlayPayload): ArchFl
     to: s.to ?? null,
     operations: s.operations
   }));
+  const unmatched = Array.isArray(raw.unmatched)
+    ? raw.unmatched
+        .filter((u) => u && typeof u.reason === 'string' && u.reason.trim().length > 0)
+        .map((u, idx) => ({
+          position: typeof u.position === 'number' ? u.position : idx + 1,
+          ...(typeof u.identifier === 'string' && u.identifier ? { identifier: u.identifier } : {}),
+          ...(typeof u.type === 'string' && u.type ? { type: u.type } : {}),
+          reason: u.reason.trim()
+        }))
+    : undefined;
   return {
     entryPoint: raw.entry_point,
     route: raw.route ?? undefined,
     total: raw.total ?? steps.length,
-    steps
+    steps,
+    ...(unmatched && unmatched.length > 0 ? { unmatched } : {}),
+    ...(raw.truncated ? { truncated: true } : {})
   };
 }
 

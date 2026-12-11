@@ -1,5 +1,5 @@
 import { compareCodePoints } from './ids.ts';
-import type { ArchFlow, ArchGraphV1, ArchNode, ArchStateMachine, EvidenceKind, FlowSpan } from './types.ts';
+import type { ArchFlow, ArchGraphV1, ArchNode, ArchStateMachine, ClaimReceipt, EvidenceKind, FlowSpan } from './types.ts';
 
 export type SpanEvalStatus = 'completed' | 'active' | 'pending' | 'skipped';
 
@@ -43,10 +43,12 @@ export interface LaneLayoutEdge {
   kind: FlowSpan['kind'];
   async: boolean;
   boundary?: FlowSpan['boundary'];
+  triggerPhase?: string;
   branch?: string;
   condition?: string;
   evidence: EvidenceKind;
   attributes?: FlowSpan['attributes'];
+  receipt?: ClaimReceipt;
   waveIndex: number;
   points: Array<{ x: number; y: number }>;
   labelPos: { x: number; y: number };
@@ -59,6 +61,8 @@ export interface TransactionBoundaryBox {
   height: number;
   label: string;
   spanIds: string[];
+  /** Explicit epistemic scope note (layout bounds of transaction-tagged spans, not a runtime proof). */
+  scopeNote: string;
 }
 
 export interface LanesLayout {
@@ -85,11 +89,13 @@ export interface SequenceLayout {
     kind: FlowSpan['kind'];
     async: boolean;
     boundary?: FlowSpan['boundary'];
+    triggerPhase?: string;
     evidence: EvidenceKind;
     fragment?: string;
     condition?: string;
     repeat?: string;
     attributes?: FlowSpan['attributes'];
+    receipt?: ClaimReceipt;
     skipped: boolean;
   }>;
   txBoxes: TransactionBoundaryBox[];
@@ -483,10 +489,12 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
         kind: sp.kind,
         async: sp.kind === 'enqueue' || sp.kind === 'consume',
         boundary: sp.boundary,
+        triggerPhase: sp.triggerPhase,
         branch: sp.branch,
         condition: sp.condition,
         evidence: sp.evidence,
         attributes: sp.attributes,
+        receipt: sp.receipt,
         waveIndex: wave.index,
         points,
         labelPos
@@ -516,13 +524,17 @@ export function layoutFlowLanes(evaluated: EvaluatedFlow, graph: ArchGraphV1): L
       }
     }
     if (Number.isFinite(minX)) {
+      const evKinds = [...new Set(txEdges.map((e) => e.evidence))].join('/');
+      const hasRuntimeCheck = txEdges.some((e) => e.evidence === 'runtime' || e.receipt?.runtime?.status === 'verified');
+      const scopeNote = `Layout bounds over ${txEdges.length} transaction-tagged span${txEdges.length === 1 ? '' : 's'} (${evKinds || 'declared'}) — ${hasRuntimeCheck ? 'runtime receipt attached' : 'runtime execution: Not checked'}`;
       txBoxes.push({
         x: Math.max(8, minX - 12),
         y: Math.max(8, minY - 22),
         width: Math.max(40, maxX - minX + 24),
         height: Math.max(40, maxY - minY + 34),
         label: 'TX BOUNDARY',
-        spanIds
+        spanIds,
+        scopeNote
       });
     }
   }
@@ -579,11 +591,13 @@ export function layoutFlowSequence(evaluated: EvaluatedFlow, graph: ArchGraphV1)
     kind: sp.kind,
     async: sp.kind === 'enqueue' || sp.kind === 'consume',
     boundary: sp.boundary,
+    triggerPhase: sp.triggerPhase,
     evidence: sp.evidence,
     fragment: sp.fragment,
     condition: sp.condition,
     repeat: sp.repeat ? `${sp.repeat.kind}${sp.repeat.max ? ` ${sp.repeat.max}×` : ''}` : undefined,
     attributes: sp.attributes,
+    receipt: sp.receipt,
     skipped: evaluated.skippedSpanIds.has(sp.id)
   }));
 
@@ -608,13 +622,18 @@ export function layoutFlowSequence(evaluated: EvaluatedFlow, graph: ArchGraphV1)
     }
     const firstY = messages[start]!.y;
     const lastY = messages[i - 1]!.y;
+    const groupMsgs = messages.slice(start, i);
+    const evKinds = [...new Set(groupMsgs.map((m) => m.evidence))].join('/');
+    const hasRuntimeCheck = groupMsgs.some((m) => m.evidence === 'runtime' || m.receipt?.runtime?.status === 'verified');
+    const scopeNote = `Contiguous block of ${groupMsgs.length} transaction-tagged message${groupMsgs.length === 1 ? '' : 's'} (${evKinds || 'declared'}) — ${hasRuntimeCheck ? 'runtime receipt attached' : 'runtime execution: Not checked'}`;
     txBoxes.push({
       x: Math.max(10, minX - 28),
       y: firstY - 26,
       width: Math.max(120, maxX - minX + 56),
       height: lastY - firstY + 42,
       label: 'TX',
-      spanIds
+      spanIds,
+      scopeNote
     });
   }
 

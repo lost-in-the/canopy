@@ -2,6 +2,7 @@ import type {
   ArchBlastOverlay,
   ArchFlowOverlay,
   ArchFlowOverlayStep,
+  ArchFlowOverlayUnmatched,
   ArchSliceV1,
   ArchTimelineCommit,
   SliceNode,
@@ -34,8 +35,10 @@ export interface ResolvedFlowOverlay {
   entryPoint: string;
   route?: string;
   total: number;
+  truncated: boolean;
   drawnSteps: ResolvedFlowOverlayStep[];
   unmatchedSteps: ArchFlowOverlayStep[];
+  unmatchedReasons: ArchFlowOverlayUnmatched[];
   drawnNodeIds: Set<string>;
   drawnEdgeIds: Set<string>;
 }
@@ -161,6 +164,24 @@ export function resolveFlowOverlay(slice: ArchSliceV1, overlay: ArchFlowOverlay)
   const lookup = buildSliceLookup(slice);
   const drawnSteps: ResolvedFlowOverlayStep[] = [];
   const unmatchedSteps: ArchFlowOverlayStep[] = [];
+  const unmatchedReasons: ArchFlowOverlayUnmatched[] = [];
+  const seenReasonKey = new Set<string>();
+  const addUnmatchedReason = (entry: ArchFlowOverlayUnmatched) => {
+    const key = `${entry.position}\0${entry.reason}`;
+    if (seenReasonKey.has(key)) return;
+    seenReasonKey.add(key);
+    unmatchedReasons.push(entry);
+  };
+  for (const upstream of overlay.unmatched ?? []) {
+    if (upstream && typeof upstream.reason === 'string' && upstream.reason.trim()) {
+      addUnmatchedReason({
+        position: upstream.position,
+        ...(upstream.identifier ? { identifier: upstream.identifier } : {}),
+        ...(upstream.type ? { type: upstream.type } : {}),
+        reason: upstream.reason.trim()
+      });
+    }
+  }
   const drawnNodeIds = new Set<string>();
   const drawnEdgeIds = new Set<string>();
 
@@ -181,6 +202,12 @@ export function resolveFlowOverlay(slice: ArchSliceV1, overlay: ArchFlowOverlay)
       : resolveRef(lookup, step.type ? [step.identifier, step.type] : step.identifier);
     if (!nodeId) {
       unmatchedSteps.push(step);
+      addUnmatchedReason({
+        position: step.position,
+        identifier: step.identifier,
+        ...(step.type ? { type: step.type } : {}),
+        reason: 'unit not in current slice'
+      });
       prevNodeId = null;
       continue;
     }
@@ -206,6 +233,12 @@ export function resolveFlowOverlay(slice: ArchSliceV1, overlay: ArchFlowOverlay)
     if (edgeId) drawnEdgeIds.add(edgeId);
     if ((step.from || step.to) && !edgeId && drawnSteps.length > 1) {
       unmatchedSteps.push(step);
+      addUnmatchedReason({
+        position: step.position,
+        identifier: step.identifier,
+        ...(step.type ? { type: step.type } : {}),
+        reason: 'edge not drawn in current slice'
+      });
     }
     prevNodeId = nodeId;
   }
@@ -214,8 +247,10 @@ export function resolveFlowOverlay(slice: ArchSliceV1, overlay: ArchFlowOverlay)
     entryPoint: overlay.entryPoint,
     route: overlay.route,
     total: overlay.total || overlay.steps.length,
+    truncated: Boolean(overlay.truncated),
     drawnSteps,
     unmatchedSteps,
+    unmatchedReasons,
     drawnNodeIds,
     drawnEdgeIds
   };

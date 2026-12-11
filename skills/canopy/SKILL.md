@@ -119,6 +119,9 @@ Works against **both** `*.canopy.json` shorthand AND canonical/Woods `*.graph.js
 }
 ```
 
+### Claim-Level Receipts & Agent-Authored PR Overlays
+Keep structural graph changes separate from runtime/extraction claims: attach optional `receipt: { snapshot?, extraction?, focusBound?, runtime?, assertionDelta?, provenance? }` to any diff op or flow span (check statuses: `"verified" | "failed" | "bounded_none" | "stale" | "not_checked"`). Missing runtime checks render explicitly as `Not checked` in both interactive views and zero-JS static HTML. When authoring custody threads, intent narratives, or `assertionDelta` (`"kept" | "weakened" | "not_demonstrated"`), always set `provenance: "agent-interpretation"` and anchor to deterministic Woods evidence IDs.
+
 ## 2. Mandatory Validate-First Loop
 
 Always validate before serving or exporting:

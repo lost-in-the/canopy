@@ -38,7 +38,18 @@
               "add_note"
             ]
           },
-          "rationale": { "type": "string" }
+          "rationale": { "type": "string" },
+          "receipt": {
+            "type": "object",
+            "properties": {
+              "snapshot": { "type": "string" },
+              "extraction": { "type": "object" },
+              "focusBound": { "type": "object" },
+              "runtime": { "type": "object" },
+              "assertionDelta": { "enum": ["kept", "weakened", "not_demonstrated"] },
+              "provenance": { "type": "string" }
+            }
+          }
         }
       }
     }

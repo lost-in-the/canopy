@@ -877,17 +877,26 @@ describe('Deterministic zero-overlap edge-label placement', () => {
     const flow = fromWoodsMapFlowOverlay({
       entry_point: 'Flows011Controller#flow_051',
       route: 'POST /flows/051',
-      total: 4,
+      total: 5,
+      truncated: true,
       steps: [
         { position: 1, identifier: 'Flows011Controller', type: 'controller', from: null, to: null },
         { position: 2, identifier: 'FlowService051', type: 'service', from: ['Flows011Controller', 'controller'], to: ['FlowService051', 'service'] },
         { position: 3, identifier: 'Entity052', type: 'model', from: ['FlowService051', 'service'], to: ['Entity052', 'model'] },
         { position: 4, identifier: 'MissingOutsideUnit', type: 'mailer', from: ['Entity052', 'model'], to: ['MissingOutsideUnit', 'mailer'] }
+      ],
+      unmatched: [
+        { position: 5, identifier: 'Storage::MaterializeJob', type: 'job', reason: 'no typed model edge in worker body' }
       ]
     });
     const rFlow = resolveFlowOverlay(slice, flow);
     expect(rFlow.drawnSteps).toHaveLength(3);
     expect(rFlow.unmatchedSteps).toHaveLength(1);
+    expect(rFlow.truncated).toBe(true);
+    expect(rFlow.unmatchedReasons).toEqual([
+      { position: 5, identifier: 'Storage::MaterializeJob', type: 'job', reason: 'no typed model edge in worker body' },
+      { position: 4, identifier: 'MissingOutsideUnit', type: 'mailer', reason: 'unit not in current slice' }
+    ]);
     expect(rFlow.drawnEdgeIds.size).toBe(2);
 
     const commits = fromWoodsMapTimelineOverlay([
@@ -996,5 +1005,37 @@ describe('Deterministic zero-overlap edge-label placement', () => {
     expect(scorecard.nodesAdded).toBe(1);
     expect(scorecard.reverseBlastBefore).toBe(2); // FlowCoordinator + StationsFlowController
     expect(scorecard.reverseBlastAfter).toBe(0);  // Async queue broke synchronous reverse blast!
+
+    // 5. Claim-level receipt separation on verifyDiff + Markdown export
+    const receiptedDiff = {
+      ...diff,
+      operations: diff.operations.map((op, i) =>
+        i === 0
+          ? {
+              ...op,
+              receipt: {
+                snapshot: 'woods@5743f5d',
+                extraction: { status: 'verified' as const },
+                focusBound: { status: 'bounded_none' as const, maxHops: 3 },
+                runtime: { status: 'not_checked' as const }
+              }
+            }
+          : op
+      )
+    };
+    const afterGraph = {
+      ...applied.graph,
+      nodes: applied.graph.nodes.filter((n) => n.status !== 'removed'),
+      edges: applied.graph.edges.filter((e) => e.status !== 'removed')
+    };
+    const ver = verifyDiff(graph, receiptedDiff, afterGraph);
+    expect(ver.allRealized).toBe(true);
+    expect(ver.results[0]?.status).toBe('realized');
+    expect(ver.results[0]?.structuralBasis).toBe('id_match');
+    expect(ver.results[0]?.receipt?.focusBound?.status).toBe('bounded_none');
+    expect(ver.results[1]?.structuralBasis).toBe('edge_match');
+    const md = toMarkdown(graph, { diff: receiptedDiff, verify: ver });
+    expect(md).toContain('Structural check only');
+    expect(md).toContain('Not checked');
   });
 });
