@@ -357,6 +357,10 @@ export class GraphIndex {
     return node.memberships?.[mode] || UNASSIGNED_GROUP;
   }
 
+  private sliceProvenance(): Pick<ArchSliceV1, 'snapshotBinding'> {
+    return this.graph.meta?.snapshotBinding ? { snapshotBinding: this.graph.meta.snapshotBinding } : {};
+  }
+
   sliceOverview(opts: OverviewOptions = {}): ArchSliceV1 {
     const mode: GroupingMode = opts.groupingMode ?? 'domainCluster';
     const maxGroups = opts.maxGroups ?? 14;
@@ -476,6 +480,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'overview',
       groupingMode: mode,
       nodes,
@@ -550,9 +555,10 @@ export class GraphIndex {
       return {
         id: n.id,
         label: n.label ?? n.identifier,
-        identifier: grp && grp !== UNASSIGNED_GROUP ? grp : undefined,
+        identifier: n.identifier,
         type: n.type,
         kind: n.type,
+        lane: grp && grp !== UNASSIGNED_GROUP ? grp : n.layer,
         synthetic: false,
         status: n.status ?? 'existing',
         badges: badges.length > 0 ? badges : undefined,
@@ -587,6 +593,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'full',
       groupingMode: mode,
       nodes,
@@ -844,6 +851,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'container',
       groupingMode: mode,
       scopeContainerId: syntheticGroupId(mode, opts.containerName),
@@ -885,6 +893,7 @@ export class GraphIndex {
       return {
         schemaVersion: 'arch.slice.v1',
         generation: this.graph.generation,
+        ...this.sliceProvenance(),
         viewKind: 'neighborhood',
         groupingMode: mode,
         focusNodeId: opts.nodeId,
@@ -1006,6 +1015,7 @@ export class GraphIndex {
       return {
         schemaVersion: 'arch.slice.v1',
         generation: this.graph.generation,
+        ...this.sliceProvenance(),
         viewKind: 'neighborhood',
         groupingMode: mode,
         focusNodeId: focus.id,
@@ -1090,6 +1100,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'neighborhood',
       groupingMode: mode,
       focusNodeId: focus.id,
@@ -1182,6 +1193,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'neighborhood',
       groupingMode: mode,
       focusNodeId: focus.id,

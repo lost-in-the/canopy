@@ -19,11 +19,11 @@ Canopy shares node and edge IDs byte-for-byte with Ruby's `WoodsMap::GraphElemen
 
 ## Shape
 
-- Core contracts & schemas: `ArchGraphV1`, `ArchNode`, `ArchEdge`, `ArchFlow`, `ArchStateMachine`, `DataProvider` (`src/core/types.ts:15-380`, mirrored in `schemas/arch.graph.v1.schema.json`).
+- Core contracts & schemas: `ArchGraphV1`, `ArchNode`, `ArchEdge`, `ArchFlow`, `ArchStateMachine`, `SnapshotBindingCertificate`, `SnapshotBindingResult`, `DataProvider` (`src/core/types.ts`, mirrored in `schemas/arch.graph.v1.schema.json` and `schemas/arch.slice.v1.schema.json`).
 - Pure-JS SHA-256 & identity helpers: `canopyNodeId()`, `canopyEdgeId()`, `compareCodePoints()`, `SYNTHETIC_PREFIX = 'syn:'` (`src/core/ids.ts:3-93`, `src/core/sha256.ts`).
-- Woods/WoodsMap parity & ingestion: `WOODS_MAP_ID_OPTIONS = { escapeHtmlEntities: true }`, `fromWoodsMapNeighbourhood()`, `fromWoodsPublishedGraph()`, `fromWoodsExport()`, `createWoodsMapDataProvider()`, `WoodsMapSnapshotExpiredError`, `woodsMapUnitUrl()` (`src/core/adapters/woods-map.ts:17-610`).
+- Woods/WoodsMap parity & ingestion: `WOODS_MAP_ID_OPTIONS = { escapeHtmlEntities: true }`, `normalizeSnapshotBindingPayload()`, `fromWoodsMapNeighbourhood()`, `fromWoodsPublishedGraph()`, `fromWoodsExport()`, `createWoodsMapDataProvider()`, `WoodsMapSnapshotExpiredError`, `woodsMapUnitUrl()` (`src/core/adapters/woods-map.ts`).
 - Presets: 44-kind `RAILS_WOODS_PRESET`, `C4_PRESET` (with `domain` = `Module Group`), `resolveKindStyle()` (`src/core/presets.ts:3-105`).
-- Validation: `validateGraph()`, `validateDiff()`, `validateSlice()`, `validateLayout()` (`src/core/validate.ts:22-390`).
+- Validation: `validateGraph()`, `validateSnapshotBindingCertificate()`, `validateDiff()`, `validateSlice()`, `validateLayout()` (`src/core/validate.ts`).
 
 ## Connected to
 

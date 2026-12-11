@@ -1,6 +1,13 @@
 import { isSyntheticId } from './ids.ts';
 import { hasPreset, isKnownNodeKind } from './presets.ts';
-import type { ArchDiffV1, ArchGraphV1, ArchLayoutV1, ArchSliceV1, SliceViewKind } from './types.ts';
+import type {
+  ArchDiffV1,
+  ArchGraphV1,
+  ArchLayoutV1,
+  ArchSliceV1,
+  SliceViewKind,
+  SnapshotBindingCertificate
+} from './types.ts';
 
 export interface ValidationIssue {
   path: string;
@@ -374,7 +381,48 @@ export function collectGraphWarnings(graph: ArchGraphV1): ValidationIssue[] {
     }
   }
 
+  if (graph.meta?.snapshotBinding !== undefined) {
+    const certCheck = validateSnapshotBindingCertificate(graph.meta.snapshotBinding);
+    for (const issue of certCheck.issues) {
+      warnings.push({
+        path: `$.meta.snapshotBinding${issue.path === '$' ? '' : issue.path.slice(1)}`,
+        message: `${issue.message} (external overlays will remain unbound)`
+      });
+    }
+  }
+
   return warnings;
+}
+
+/**
+ * Validates the concrete fields of a `SnapshotBindingCertificate`.
+ * Never accepts caller-supplied `verified: true` flags as certification.
+ */
+export function validateSnapshotBindingCertificate(input: unknown): ValidationResult {
+  const issues: ValidationIssue[] = [];
+  if (!isObject(input)) {
+    return { valid: false, issues: [{ path: '$', message: 'snapshotBinding must be an object' }] };
+  }
+  const cert = input as Partial<SnapshotBindingCertificate>;
+  const reqStr = (field: keyof SnapshotBindingCertificate, label: string) => {
+    const val = cert[field];
+    if (typeof val !== 'string' || val.trim().length === 0) {
+      issues.push({ path: `$.${field}`, message: `${label} must be a non-empty string` });
+    }
+  };
+  reqStr('repository', 'repository');
+  reqStr('revision', 'revision');
+  if (cert.workingTreeState !== 'clean' && cert.workingTreeState !== 'dirty') {
+    issues.push({ path: '$.workingTreeState', message: 'workingTreeState must be "clean" or "dirty"' });
+  } else if (cert.workingTreeState === 'dirty') {
+    reqStr('dirtyFingerprint', 'dirtyFingerprint (required when workingTreeState is "dirty")');
+  } else if (cert.dirtyFingerprint !== undefined) {
+    issues.push({ path: '$.dirtyFingerprint', message: 'dirtyFingerprint must be omitted when workingTreeState is "clean"' });
+  }
+  reqStr('extractionId', 'extractionId');
+  reqStr('generation', 'generation');
+  reqStr('artifactId', 'artifactId');
+  return { valid: issues.length === 0, issues };
 }
 
 function collectReceiptWarnings(path: string, receipt: Record<string, unknown>, warnings: ValidationIssue[]): void {
@@ -605,7 +653,18 @@ export function validateSlice(input: unknown): ValidationResult {
     }
   });
 
-  return { valid: issues.length === 0, issues };
+  const warnings: ValidationIssue[] = [];
+  if (slice.snapshotBinding !== undefined) {
+    const certCheck = validateSnapshotBindingCertificate(slice.snapshotBinding);
+    for (const issue of certCheck.issues) {
+      warnings.push({
+        path: `$.snapshotBinding${issue.path === '$' ? '' : issue.path.slice(1)}`,
+        message: `${issue.message} (external overlays will remain unbound)`
+      });
+    }
+  }
+
+  return warnings.length > 0 ? { valid: issues.length === 0, issues, warnings } : { valid: issues.length === 0, issues };
 }
 
 export function validateLayout(input: unknown): ValidationResult {

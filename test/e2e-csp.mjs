@@ -95,7 +95,15 @@ function buildSyntheticMonolith(targetUnits) {
     }
   }
 
-  const graph = fromWoodsExport({ generation: 'gen_e2e_v11', title: 'Synthetic Field-Station Monolith', units, edges });
+  const e2eCert = {
+    repository: 'lost-in-the/field-station',
+    revision: '5a3908877167a5b8d313479675b9ae09e1e4f40b',
+    workingTreeState: 'clean',
+    extractionId: 'woods@2.2.0:e2e-v11',
+    generation: 'gen_e2e_v11',
+    artifactId: 'e2e/field-station/gen_e2e_v11.graph.json'
+  };
+  const graph = fromWoodsExport({ generation: 'gen_e2e_v11', title: 'Synthetic Field-Station Monolith', snapshotBinding: e2eCert, units, edges });
 
   const nCtrl = canopyNodeId('ReadingsController', 'controller');
   const nSvc = canopyNodeId('Sensors::Ingest', 'service');
@@ -430,32 +438,85 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       await map.drillIntoContainer('Telemetry');
       const diffFocusCards = sr.querySelectorAll('.node-g').length;
 
+      // Derived/proposed diff slice must NOT inherit base snapshotBinding certificate
+      const diffSliceHasCert = Boolean(map.activeSlice?.snapshotBinding);
+      const baseCert = map.getGraph()?.meta?.snapshotBinding;
       map.setBlastOverlay({
-        label: 'Blast · Telemetry::Reading',
+        label: 'Blast · Proposed Diff Rejected',
+        snapshotBinding: baseCert,
         focus: [['Telemetry::Reading', 'model']],
         affected: [{ identifier: 'Telemetry::ReadingLoggedEvent', type: 'queue', distance: 1 }]
       });
+      const diffOverlayUnboundReason = sr.querySelector('[data-ov-binding="unbound"]')?.getAttribute('data-ov-reason') ?? null;
+      const diffOverlayFocusCount = sr.querySelectorAll('.node-g.ov-focus').length;
+      map.clearOverlays();
+
+      // Switch to extracted base graph (no active diff) to test certified overlay binding
+      const savedDiff = map.getDiff();
+      await map.setDiff(null);
+      await map.drillIntoContainer('Telemetry');
+      const cert = map.activeSlice?.snapshotBinding;
+      const realUnits = (map.activeSlice?.nodes ?? []).filter((n) => !n.synthetic && n.identifier && n.type);
+      const u1 = realUnits[0];
+      const u2 = realUnits[1];
+
+      map.setBlastOverlay({
+        label: `Blast · ${u1.identifier}`,
+        snapshotBinding: cert,
+        focus: [[u1.identifier, u1.type]],
+        affected: [{ identifier: u2.identifier, type: u2.type, distance: 1 }]
+      });
+      const blastBoundBadge = sr.querySelector('[data-ov-binding="bound"]') !== null;
+      const blastRuntimeNotChecked = sr.querySelector('[data-ov-runtime="not_checked"]') !== null;
       const blastFocusCount = sr.querySelectorAll('.node-g.ov-focus').length;
       const blastD1Count = sr.querySelectorAll('.node-g.ov-blast-1').length;
 
+      // Zero-matching-units Blast (wrong type) must NOT show Bound badge or blanket-dim canvas
+      map.setBlastOverlay({
+        label: 'Blast · Wrong Type',
+        snapshotBinding: cert,
+        focus: [[u1.identifier, 'nonexistent_type']],
+        affected: []
+      });
+      const zeroMatchReason = sr.querySelector('[data-ov-binding="unbound"]')?.getAttribute('data-ov-reason') ?? null;
+      const zeroMatchDimmedCount = sr.querySelectorAll('.node-g.ov-dimmed').length;
+      const zeroMatchUnmatchedShown = sr.querySelector('[data-ov-status="blast-unmatched"]') !== null;
+
+      // Unbound overlay (mismatched dirty source state) must fail closed with zero highlights & zero dimming
+      map.setBlastOverlay({
+        label: 'Blast · Stale Dirty',
+        snapshotBinding: { ...cert, workingTreeState: 'dirty', dirtyFingerprint: 'sha256:stale-local' },
+        focus: [[u1.identifier, u1.type]],
+        affected: [{ identifier: u2.identifier, type: u2.type, distance: 1 }]
+      });
+      const unboundBadgeReason = sr.querySelector('[data-ov-binding="unbound"]')?.getAttribute('data-ov-reason') ?? null;
+      const unboundFocusCount = sr.querySelectorAll('.node-g.ov-focus').length;
+      const unboundDimmedCount = sr.querySelectorAll('.node-g.ov-dimmed').length;
+
       map.setFlowOverlay({
         entryPoint: 'ReadingsController#create',
+        snapshotBinding: cert,
         total: 2,
         steps: [
-          { position: 1, identifier: 'Telemetry::Reading', type: 'model', from: null, to: null },
-          { position: 2, identifier: 'Telemetry::ReadingLoggedEvent', type: 'queue', from: ['Telemetry::Reading', 'model'], to: ['Telemetry::ReadingLoggedEvent', 'queue'] }
+          { position: 1, identifier: u1.identifier, type: u1.type, from: null, to: null },
+          { position: 2, identifier: u2.identifier, type: u2.type, from: [u1.identifier, u1.type], to: [u2.identifier, u2.type] }
         ]
       });
       sr.querySelector('[data-ov-action="flow-next"]')?.click();
       const flowCurCount = sr.querySelectorAll('.node-g.ov-flow-cur').length;
 
-      map.setTimelineOverlay([
-        { sha: 'abcdef12', date: '2026-12-01', message: 'Add event', units: [['Telemetry::Reading', 'model']] },
-        { sha: 'bcdef123', date: '2026-12-04', message: 'Wire queue', units: [['Telemetry::ReadingLoggedEvent', 'queue']] }
-      ], { from: 0, to: 1 });
+      map.setTimelineOverlay({
+        snapshotBinding: cert,
+        commits: [
+          { sha: 'abcdef12', date: '2026-12-01', message: 'Touch u1', units: [[u1.identifier, u1.type]] },
+          { sha: 'bcdef123', date: '2026-12-04', message: 'Touch u2', units: [[u2.identifier, u2.type]] }
+        ]
+      }, { from: 0, to: 1 });
       const timelineHitCount = sr.querySelectorAll('.node-g.ov-timeline').length;
 
       map.clearOverlays();
+      await map.setDiff(savedDiff);
+      await map.drillIntoContainer('Telemetry');
       // In Diff mode, overlay bar shows live Diff Scorecard + Blink As-Is toggle (with real contrast!)
       sr.querySelector('[data-action="blink-asis"]')?.click();
       const activeBlinkBtn = sr.querySelector('[data-action="blink-asis"]');
@@ -490,8 +551,19 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
 
       return {
         diffFocusCards,
+        diffSliceHasCert,
+        diffOverlayUnboundReason,
+        diffOverlayFocusCount,
+        blastBoundBadge,
+        blastRuntimeNotChecked,
         blastFocusCount,
         blastD1Count,
+        zeroMatchReason,
+        zeroMatchDimmedCount,
+        zeroMatchUnmatchedShown,
+        unboundBadgeReason,
+        unboundFocusCount,
+        unboundDimmedCount,
         flowCurCount,
         timelineHitCount,
         blinkActive,
@@ -846,8 +918,19 @@ try {
     strictTT.editorCheck.expandWorks &&
     strictTT.editorCheck.zoomPreserved &&
     strictTT.overlayCheck.diffFocusCards > 0 &&
+    !strictTT.overlayCheck.diffSliceHasCert &&
+    strictTT.overlayCheck.diffOverlayUnboundReason === 'missing_target_certificate' &&
+    strictTT.overlayCheck.diffOverlayFocusCount === 0 &&
+    strictTT.overlayCheck.blastBoundBadge &&
+    strictTT.overlayCheck.blastRuntimeNotChecked &&
     strictTT.overlayCheck.blastFocusCount === 1 &&
     strictTT.overlayCheck.blastD1Count === 1 &&
+    strictTT.overlayCheck.zeroMatchReason === 'no_matching_units' &&
+    strictTT.overlayCheck.zeroMatchDimmedCount === 0 &&
+    strictTT.overlayCheck.zeroMatchUnmatchedShown &&
+    strictTT.overlayCheck.unboundBadgeReason === 'source_state_mismatch' &&
+    strictTT.overlayCheck.unboundFocusCount === 0 &&
+    strictTT.overlayCheck.unboundDimmedCount === 0 &&
     strictTT.overlayCheck.flowCurCount === 1 &&
     strictTT.overlayCheck.timelineHitCount === 2 &&
     strictTT.overlayCheck.blinkActive &&

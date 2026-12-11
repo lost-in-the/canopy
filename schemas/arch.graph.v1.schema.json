@@ -18,7 +18,40 @@
         "totalUnits": { "type": "integer", "minimum": 0 },
         "tags": { "type": "array", "items": { "type": "string" } },
         "defaultView": { "enum": ["auto", "flat", "grouped"] },
-        "groups": { "type": "object", "additionalProperties": { "type": "string" } }
+        "groups": { "type": "object", "additionalProperties": { "type": "string" } },
+        "snapshotBinding": {
+          "type": "object",
+          "required": ["repository", "revision", "workingTreeState", "extractionId", "generation", "artifactId"],
+          "properties": {
+            "repository": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "revision": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "workingTreeState": { "enum": ["clean", "dirty"] },
+            "dirtyFingerprint": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "extractionId": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "generation": { "type": "string", "minLength": 1, "pattern": "\\S" },
+            "artifactId": { "type": "string", "minLength": 1, "pattern": "\\S" }
+          },
+          "allOf": [
+            {
+              "if": {
+                "properties": { "workingTreeState": { "const": "dirty" } },
+                "required": ["workingTreeState"]
+              },
+              "then": {
+                "required": ["dirtyFingerprint"]
+              }
+            },
+            {
+              "if": {
+                "properties": { "workingTreeState": { "const": "clean" } },
+                "required": ["workingTreeState"]
+              },
+              "then": {
+                "not": { "required": ["dirtyFingerprint"] }
+              }
+            }
+          ]
+        }
       }
     },
     "nodes": {

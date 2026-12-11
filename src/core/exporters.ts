@@ -1,7 +1,18 @@
 import { formatClaimCheck } from './diff.ts';
 import { evaluateFlow } from './flow.ts';
 import { compareCodePoints, sanitizeMermaidId } from './ids.ts';
-import type { ArchDiffV1, ArchFlow, ArchGraphV1, ArchSliceV1, ArchStateMachine, FlowSpan, VerifyDiffResult } from './types.ts';
+import { verifySnapshotBinding } from './overlays.ts';
+import type {
+  ArchDiffV1,
+  ArchFlow,
+  ArchGraphV1,
+  ArchSliceV1,
+  ArchStateMachine,
+  FlowSpan,
+  SnapshotBindingCertificate,
+  SnapshotBindingResult,
+  VerifyDiffResult
+} from './types.ts';
 
 /** Matches GitHub / WoodsMap::MermaidExport refusal threshold (65,536 UTF-8 bytes). */
 export const GITHUB_MERMAID_BYTE_BUDGET = 65536;
@@ -316,6 +327,8 @@ export function toMarkdown(
     title?: string;
     diff?: ArchDiffV1;
     verify?: VerifyDiffResult;
+    overlayBinding?: SnapshotBindingResult;
+    overlayCertificate?: SnapshotBindingCertificate;
     direction?: 'LR' | 'TD';
   } = {}
 ): string {
@@ -332,6 +345,33 @@ export function toMarkdown(
     );
   } else {
     parts.push(`> Generation: ${mdInlineCode(input.generation)} · Nodes: **${input.nodes.length}** · Edges: **${input.edges.length}**`, '');
+  }
+
+  const cert = isSlice(input) ? input.snapshotBinding : input.meta?.snapshotBinding;
+  if (cert) {
+    const stateLabel = cert.workingTreeState === 'dirty' ? 'dirty' : cert.workingTreeState || 'unspecified';
+    parts.push(
+      `> Snapshot binding: ${mdInlineCode(cert.repository || 'missing')} @ ${mdInlineCode(cert.revision || 'missing')} (${mdInlineCode(stateLabel)}) · Extraction: ${mdInlineCode(cert.extractionId || 'missing')} · Artifact: ${mdInlineCode(cert.artifactId || 'missing')} · Static snapshot consistency only (not cryptographically attested; runtime not checked)`,
+      ''
+    );
+  }
+
+  if (opts.overlayCertificate !== undefined || opts.overlayBinding !== undefined) {
+    const concreteOverlayCert = opts.overlayCertificate ?? opts.overlayBinding?.overlayCertificate;
+    const recomputed = verifySnapshotBinding(input, concreteOverlayCert);
+    // Never trust caller-supplied bound:true; recompute against actual target input.
+    // Also never upgrade an already-unbound result (e.g. zero matching units) to Bound.
+    const effective = !recomputed.bound
+      ? recomputed
+      : opts.overlayBinding && !opts.overlayBinding.bound
+        ? opts.overlayBinding
+        : recomputed;
+    if (effective.bound) {
+      parts.push(`> Overlay binding: **Bound** (static snapshot consistency only; unauthenticated, runtime not checked) — ${mdSafeText(effective.detail)}`, '');
+    } else {
+      const reasonTag = effective.reason ? ` (${mdInlineCode(effective.reason)})` : '';
+      parts.push(`> Overlay binding: **Unbound**${reasonTag} — ${mdSafeText(effective.detail)}`, '');
+    }
   }
 
   if (mmd.ok) {

@@ -9,6 +9,81 @@ export type DefaultArchitectureView = 'auto' | 'flat' | 'grouped';
 /** Status of an independent verification check attached to a claim (separate from structural "realized"). */
 export type ClaimCheckState = 'verified' | 'failed' | 'bounded_none' | 'stale' | 'not_checked';
 
+export type WorkingTreeState = 'clean' | 'dirty';
+
+/**
+ * Snapshot binding certificate tying a graph, slice, or external overlay to an exact
+ * source repository, revision/working-tree state, extraction/build run, and scoped
+ * generation/artifact identity.
+ *
+ * Caller-supplied assertion booleans (such as `verified: true`) are never accepted as
+ * certification; binding is always recomputed deterministically from concrete fields.
+ */
+export interface SnapshotBindingCertificate {
+  /** Non-empty canonical repository identity (e.g. "lost-in-the/thicket"). */
+  repository: string;
+  /** Non-empty source revision identity (e.g. git commit SHA). */
+  revision: string;
+  /** Explicit working tree state; dirty state must be distinguished from clean state. */
+  workingTreeState: WorkingTreeState;
+  /** Required non-empty digest distinguishing dirty working tree content when `workingTreeState === 'dirty'`. */
+  dirtyFingerprint?: string;
+  /** Non-empty extraction/build identity (e.g. extractor version + build/run ID). */
+  extractionId: string;
+  /** Non-empty scoped generation identity matching the snapshot generation. */
+  generation: string;
+  /** Non-empty scoped artifact identity (e.g. artifact path + digest). */
+  artifactId: string;
+}
+
+export type SnapshotUnboundReason =
+  | 'missing_target_certificate'
+  | 'missing_overlay_certificate'
+  | 'incomplete_target_certificate'
+  | 'incomplete_overlay_certificate'
+  | 'slice_generation_mismatch'
+  | 'repository_mismatch'
+  | 'revision_mismatch'
+  | 'source_state_mismatch'
+  | 'extraction_mismatch'
+  | 'generation_mismatch'
+  | 'artifact_mismatch'
+  | 'no_matching_units';
+
+export interface SnapshotBindingResult {
+  status: 'bound' | 'unbound';
+  bound: boolean;
+  /** True when snapshot certificates matched statically, even if zero overlay unit refs attached to the slice. */
+  snapshotConsistent?: boolean;
+  /** Explicit machine-readable unbound reason when `status === 'unbound'`. */
+  reason?: SnapshotUnboundReason;
+  /** Human-readable status detail; never implies runtime verification or cryptographic attestation. */
+  detail: string;
+  /** Provenance field that failed validation or matching when unbound. */
+  mismatchField?: string;
+  /** Always false: snapshot binding checks static snapshot identity only, never runtime behavior. */
+  runtimeChecked: false;
+  targetCertificate?: SnapshotBindingCertificate;
+  overlayCertificate?: SnapshotBindingCertificate;
+}
+
+export interface OverlayUnitUnmatched {
+  role: 'focus' | 'affected' | 'risk' | 'changed' | 'commit_unit';
+  identifier?: string;
+  type?: string;
+  id?: string;
+  commitSha?: string;
+  reason: string;
+}
+
+export interface StructuralDigestVerification {
+  verified: boolean;
+  actualDigest: string;
+  expectedDigest: string;
+  scope: 'fixture_structural_only';
+  runtimeChecked: false;
+}
+
 export interface ClaimCheckRecord {
   status: ClaimCheckState;
   detail?: string;
@@ -158,6 +233,8 @@ export interface ArchGraphV1 {
     tags?: string[];
     defaultView?: DefaultArchitectureView;
     groups?: Record<string, string>;
+    /** Optional snapshot binding certificate for fail-closed external overlay binding. */
+    snapshotBinding?: SnapshotBindingCertificate;
   };
   nodes: ArchNode[];
   edges: ArchEdge[];
@@ -250,6 +327,8 @@ export interface UnloadedStub {
 export interface ArchSliceV1 {
   schemaVersion: 'arch.slice.v1';
   generation: string;
+  /** Optional snapshot binding certificate preserved from the backing graph/snapshot. */
+  snapshotBinding?: SnapshotBindingCertificate;
   viewKind: SliceViewKind;
   groupingMode: GroupingMode;
   focusNodeId?: string | null;
@@ -515,6 +594,8 @@ export interface ArchBlastOverlay {
   affected: ArchBlastAffected[];
   riskIds?: TypedUnitRef[];
   changedIds?: TypedUnitRef[];
+  /** Snapshot binding certificate required for fail-closed attachment onto a slice. */
+  snapshotBinding?: SnapshotBindingCertificate;
 }
 
 export interface ArchFlowOverlayStep {
@@ -543,6 +624,8 @@ export interface ArchFlowOverlay {
   unmatched?: ArchFlowOverlayUnmatched[];
   /** True when the producer capped flow expansion (e.g. STEP_LIMIT). */
   truncated?: boolean;
+  /** Snapshot binding certificate required for fail-closed attachment onto a slice. */
+  snapshotBinding?: SnapshotBindingCertificate;
 }
 
 export interface ArchTimelineCommit {
@@ -551,6 +634,13 @@ export interface ArchTimelineCommit {
   author?: string;
   message: string;
   units: TypedUnitRef[];
+}
+
+export interface ArchTimelineOverlay {
+  label?: string;
+  commits: ArchTimelineCommit[];
+  /** Snapshot binding certificate required for fail-closed attachment onto a slice. */
+  snapshotBinding?: SnapshotBindingCertificate;
 }
 
 export interface DataProvider {

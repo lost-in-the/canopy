@@ -50,6 +50,7 @@ import {
   type ArchGraphV1,
   type ArchSliceV1,
   type ArchTimelineCommit,
+  type ArchTimelineOverlay,
   type ConfluentBusGroup,
   type DataProvider,
   type DiffDraft,
@@ -63,6 +64,8 @@ import {
   type ResolvedFlowOverlay,
   type ResolvedTimelineWindow,
   type SliceNode,
+  type SnapshotBindingCertificate,
+  type SnapshotBindingResult,
   type VerifyDiffResult
 } from '../core/index.ts';
 import { CardMeasurer, ElkLayoutClient, type LayoutResult } from './layout-client.ts';
@@ -140,7 +143,7 @@ export class CanopyMapElement extends HTMLElement {
   private flowOverlay: ArchFlowOverlay | null = null;
   private flowOverlayStepIdx = -1;
   private flowOverlayTimer: ReturnType<typeof setTimeout> | null = null;
-  private timelineCommits: ArchTimelineCommit[] | null = null;
+  private timelineOverlay: ArchTimelineOverlay | null = null;
   private timelineFrom = 0;
   private timelineTo = 0;
 
@@ -1177,6 +1180,8 @@ export class CanopyMapElement extends HTMLElement {
   }
 
   async setGraph(graph: ArchGraphV1, diff: ArchDiffV1 | null = null, verify: VerifyDiffResult | null = null): Promise<void> {
+    this.stopFlowOverlayPlay();
+    this.flowOverlayStepIdx = -1;
     this.baseGraph = graph;
     this.appliedGraph = graph;
     this.presetId = graph.preset || this.getAttribute('preset') || 'rails-woods';
@@ -1590,10 +1595,11 @@ export class CanopyMapElement extends HTMLElement {
       this.stopFlowOverlayPlay();
       this.flowOverlay = null;
       this.flowOverlayStepIdx = -1;
-      this.timelineCommits = null;
+      this.timelineOverlay = null;
     }
     this.renderOverlayBar();
     this.applyHighlightClasses();
+    this.renderExportText();
     this.userMovedCamera = false;
     if (this.currentSlice && this.viewMode === 'architecture') {
       requestAnimationFrame(() => this.fitToViewport({ allowShrink: true }));
@@ -1606,29 +1612,63 @@ export class CanopyMapElement extends HTMLElement {
     this.flowOverlayStepIdx = -1;
     if (overlay) {
       this.blastOverlay = null;
-      this.timelineCommits = null;
+      this.timelineOverlay = null;
     }
     this.renderOverlayBar();
     this.applyHighlightClasses();
+    this.renderExportText();
     if (overlay && this.currentSlice && this.viewMode === 'architecture') {
       const resolved = resolveFlowOverlay(this.currentSlice, overlay);
-      if (resolved.drawnNodeIds.size > 0) this.focusNodesInViewport([...resolved.drawnNodeIds]);
+      if (resolved.binding.bound && resolved.drawnNodeIds.size > 0) {
+        this.focusNodesInViewport([...resolved.drawnNodeIds]);
+      }
     }
   }
 
-  setTimelineOverlay(commits: ArchTimelineCommit[] | null, range?: { from?: number; to?: number }): void {
-    this.timelineCommits = commits && commits.length > 0 ? commits : null;
-    if (this.timelineCommits) {
+  setTimelineOverlay(
+    commitsOrOverlay: ArchTimelineCommit[] | ArchTimelineOverlay | null,
+    range?: { from?: number; to?: number; snapshotBinding?: SnapshotBindingCertificate }
+  ): void {
+    if (!commitsOrOverlay) {
+      this.timelineOverlay = null;
+    } else if (Array.isArray(commitsOrOverlay)) {
+      this.timelineOverlay = commitsOrOverlay.length > 0
+        ? {
+            commits: commitsOrOverlay,
+            ...(range?.snapshotBinding ? { snapshotBinding: range.snapshotBinding } : {})
+          }
+        : null;
+    } else {
+      const mergedBinding = range?.snapshotBinding ?? commitsOrOverlay.snapshotBinding;
+      this.timelineOverlay = commitsOrOverlay.commits.length > 0
+        ? {
+            ...commitsOrOverlay,
+            ...(mergedBinding ? { snapshotBinding: mergedBinding } : {})
+          }
+        : null;
+    }
+    if (this.timelineOverlay) {
       this.stopFlowOverlayPlay();
       this.blastOverlay = null;
       this.flowOverlay = null;
       this.flowOverlayStepIdx = -1;
-      const maxIdx = this.timelineCommits.length - 1;
+      const maxIdx = this.timelineOverlay.commits.length - 1;
       this.timelineFrom = Math.max(0, Math.min(maxIdx, range?.from ?? 0));
       this.timelineTo = Math.max(this.timelineFrom, Math.min(maxIdx, range?.to ?? maxIdx));
     }
     this.renderOverlayBar();
     this.applyHighlightClasses();
+    this.renderExportText();
+  }
+
+  getOverlayBinding(): SnapshotBindingResult | null {
+    if (!this.currentSlice || this.viewMode !== 'architecture') return null;
+    if (this.blastOverlay) return resolveBlastOverlay(this.currentSlice, this.blastOverlay).binding;
+    if (this.flowOverlay) return resolveFlowOverlay(this.currentSlice, this.flowOverlay).binding;
+    if (this.timelineOverlay) {
+      return resolveTimelineWindow(this.currentSlice, this.timelineOverlay, this.timelineFrom, this.timelineTo).binding;
+    }
+    return null;
   }
 
   clearOverlays(): void {
@@ -1636,9 +1676,10 @@ export class CanopyMapElement extends HTMLElement {
     this.blastOverlay = null;
     this.flowOverlay = null;
     this.flowOverlayStepIdx = -1;
-    this.timelineCommits = null;
+    this.timelineOverlay = null;
     this.renderOverlayBar();
     this.applyHighlightClasses();
+    this.renderExportText();
     this.userMovedCamera = false;
     if (this.currentSlice && this.viewMode === 'architecture') {
       requestAnimationFrame(() => this.fitToViewport({ allowShrink: true }));
@@ -2989,14 +3030,19 @@ export class CanopyMapElement extends HTMLElement {
         ? resolveFlowOverlay(this.currentSlice, this.flowOverlay)
         : null;
     const resolvedTimeline: ResolvedTimelineWindow | null =
-      this.viewMode === 'architecture' && this.currentSlice && this.timelineCommits
-        ? resolveTimelineWindow(this.currentSlice, this.timelineCommits, this.timelineFrom, this.timelineTo)
+      this.viewMode === 'architecture' && this.currentSlice && this.timelineOverlay
+        ? resolveTimelineWindow(this.currentSlice, this.timelineOverlay, this.timelineFrom, this.timelineTo)
         : null;
     const activeFlowStep =
-      resolvedFlow && this.flowOverlayStepIdx >= 0 && this.flowOverlayStepIdx < resolvedFlow.drawnSteps.length
+      resolvedFlow?.binding.bound && this.flowOverlayStepIdx >= 0 && this.flowOverlayStepIdx < resolvedFlow.drawnSteps.length
         ? resolvedFlow.drawnSteps[this.flowOverlayStepIdx]!
         : null;
-    const hasOverlay = Boolean(resolvedBlast || resolvedFlow || resolvedTimeline);
+    // Only dim/highlight the canvas when an external overlay is BOUND and attaches at least one unit
+    const hasOverlay = Boolean(
+      (resolvedBlast?.binding.bound && resolvedBlast.activeNodeIds.size > 0) ||
+      (resolvedFlow?.binding.bound && resolvedFlow.drawnNodeIds.size > 0) ||
+      (resolvedTimeline?.binding.bound && resolvedTimeline.touchedNodeIds.size > 0)
+    );
     this.svgScene.classList.toggle('has-overlay', hasOverlay);
 
     // In Diff mode, gently de-emphasize unchanged context so proposed/removed changes stand out immediately
@@ -3027,7 +3073,7 @@ export class CanopyMapElement extends HTMLElement {
       const ovRisk = Boolean(resolvedBlast?.riskIds.has(id));
       const ovChanged = Boolean(resolvedBlast?.changedIds.has(id));
       const ovFlow = Boolean(resolvedFlow?.drawnNodeIds.has(id));
-      const ovFlowCur = Boolean(activeFlowStep && activeFlowStep.nodeId === id);
+      const ovFlowCur = Boolean(activeFlowStep?.nodeId === id);
       const ovTimeline = Boolean(resolvedTimeline?.touchedNodeIds.has(id));
       const inOverlay = ovFocus || bDist !== undefined || ovRisk || ovChanged || ovFlow || ovTimeline;
 
@@ -3069,7 +3115,7 @@ export class CanopyMapElement extends HTMLElement {
       const active = Boolean(hasAnyFocus && isConn);
       const isRemovedEdge = g.classList.contains('status-removed');
       const ovFlowEdge = Boolean(eid && !isRemovedEdge && resolvedFlow?.drawnEdgeIds.has(eid));
-      const ovFlowCurEdge = Boolean(eid && !isRemovedEdge && activeFlowStep && activeFlowStep.edgeId === eid);
+      const ovFlowCurEdge = Boolean(eid && !isRemovedEdge && activeFlowStep?.edgeId === eid);
       const ovBlastEdge = Boolean(eid && !isRemovedEdge && resolvedBlast?.activeEdgeIds.has(eid));
       const ovTimelineEdge = Boolean(
         resolvedTimeline &&
@@ -3992,7 +4038,8 @@ export class CanopyMapElement extends HTMLElement {
     if (this.exportFormat === 'markdown') {
       this.exportPreEl.textContent = toMarkdown(this.currentSlice, {
         diff: this.activeDiff ?? undefined,
-        verify: this.activeVerify ?? undefined
+        verify: this.activeVerify ?? undefined,
+        overlayBinding: this.getOverlayBinding() ?? undefined
       });
     } else {
       const res = toMermaid(this.currentSlice);
@@ -4076,9 +4123,9 @@ export class CanopyMapElement extends HTMLElement {
       const r = resolveFlowOverlay(slice, this.flowOverlay);
       if (r.drawnNodeIds.size > 0) return [...r.drawnNodeIds];
     }
-    if (this.timelineCommits) {
-      const r = resolveTimelineWindow(slice, this.timelineCommits, this.timelineFrom, this.timelineTo);
-      if (r.touchedNodeIds.size > 0) return [...r.touchedNodeIds];
+    if (this.timelineOverlay) {
+      const r = resolveTimelineWindow(slice, this.timelineOverlay, this.timelineFrom, this.timelineTo);
+      if (r.binding.bound && r.touchedNodeIds.size > 0) return [...r.touchedNodeIds];
     }
     if (this.diffMode === 'diff' && slice.viewKind === 'container') {
       const ids = new Set<string>();
@@ -4148,8 +4195,38 @@ export class CanopyMapElement extends HTMLElement {
     tick();
   }
 
+  private buildBindingBadge(binding: SnapshotBindingResult): HTMLElement[] {
+    if (binding.bound) {
+      return [
+        h('span', {
+          class: 'ov-binding is-bound',
+          'data-ov-binding': 'bound',
+          title: binding.detail
+        }, 'Bound (static)'),
+        h('span', {
+          class: 'ov-metric m-neutral',
+          'data-ov-runtime': 'not_checked',
+          title: 'Snapshot binding certifies static snapshot identity only; runtime behavior is not checked.'
+        }, 'Runtime: Not checked')
+      ];
+    }
+    const reasonCode = binding.reason ?? 'unbound';
+    return [
+      h('span', {
+        class: 'ov-binding is-unbound',
+        'data-ov-binding': 'unbound',
+        'data-ov-reason': reasonCode,
+        title: binding.detail
+      }, `Unbound · ${reasonCode}`),
+      h('span', {
+        class: 'ov-text ov-unbound-detail',
+        'data-ov-status': 'unbound'
+      }, `${binding.detail} — no highlights attached`)
+    ];
+  }
+
   private renderOverlayBar(): void {
-    const hasExplicitOverlay = Boolean(this.blastOverlay || this.flowOverlay || this.timelineCommits);
+    const hasExplicitOverlay = Boolean(this.blastOverlay || this.flowOverlay || this.timelineOverlay);
     const showingNonGraphLayer =
       (this.currentSlice?.viewKind === 'overview' && this.showOverviewMatrix) ||
       (Boolean(this.currentSlice?.hubPlate) && !this.hubPlateAsGraph);
@@ -4180,100 +4257,138 @@ export class CanopyMapElement extends HTMLElement {
 
     if (this.blastOverlay) {
       const r = resolveBlastOverlay(this.currentSlice, this.blastOverlay);
-      left.append(
-        h('span', { class: 'ov-pill kind-blast' }, r.label),
-        h('span', { class: 'ov-text' }, `${r.directCount} direct · ${r.transitiveCount} transitive${r.riskIds.size > 0 ? ` · ${r.riskIds.size} risk` : ''}`),
-        h('span', { class: 'ov-swatch sw-focus' }, 'Focus'),
-        h('span', { class: 'ov-swatch sw-d1' }, '1 hop'),
-        h('span', { class: 'ov-swatch sw-d2' }, '2 hops'),
-        h('span', { class: 'ov-swatch sw-d3' }, '3 hops')
-      );
+      left.append(h('span', { class: 'ov-pill kind-blast' }, r.label), ...this.buildBindingBadge(r.binding));
+      if (r.binding.bound) {
+        const unmatchedPreview = r.unmatchedReasons.length > 0
+          ? ` · ${r.unmatchedReasons.length} unmatched (${r.unmatchedReasons.slice(0, 2).map((u) => `${u.identifier ?? u.role}: ${u.reason}`).join('; ')}${r.unmatchedReasons.length > 2 ? '…' : ''})`
+          : '';
+        left.append(
+          h('span', {
+            class: 'ov-text',
+            'data-ov-status': 'blast',
+            ...(r.unmatchedReasons.length > 0
+              ? { title: r.unmatchedReasons.map((u) => `${u.role}${u.identifier ? ` (${u.identifier}${u.type ? `:${u.type}` : ''})` : ''}: ${u.reason}`).join('\n') }
+              : {})
+          }, `${r.directCount} direct · ${r.transitiveCount} transitive${r.riskIds.size > 0 ? ` · ${r.riskIds.size} risk` : ''}${unmatchedPreview}`),
+          h('span', { class: 'ov-swatch sw-focus' }, 'Focus'),
+          h('span', { class: 'ov-swatch sw-d1' }, '1 hop'),
+          h('span', { class: 'ov-swatch sw-d2' }, '2 hops'),
+          h('span', { class: 'ov-swatch sw-d3' }, '3 hops')
+        );
+      } else if (r.unmatchedReasons.length > 0) {
+        const preview = r.unmatchedReasons.slice(0, 2).map((u) => `${u.identifier ?? u.role}: ${u.reason}`).join('; ');
+        left.append(
+          h('span', {
+            class: 'ov-text',
+            'data-ov-status': 'blast-unmatched',
+            title: r.unmatchedReasons.map((u) => `${u.role}${u.identifier ? ` (${u.identifier}${u.type ? `:${u.type}` : ''})` : ''}: ${u.reason}`).join('\n')
+          }, `Unmatched refs (${r.unmatchedReasons.length}): ${preview}${r.unmatchedReasons.length > 2 ? '…' : ''}`)
+        );
+      }
     } else if (this.flowOverlay) {
       const r = resolveFlowOverlay(this.currentSlice, this.flowOverlay);
-      const isPlaying = Boolean(this.flowOverlayTimer);
-      const playBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-play' }, isPlaying ? 'Stop' : 'Play');
-      playBtn.addEventListener('click', () => this.toggleFlowOverlayPlay(r));
-      const prevBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-prev', 'aria-label': 'Previous flow step' }, '‹');
-      const nextBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-next', 'aria-label': 'Next flow step' }, '›');
-      prevBtn.addEventListener('click', () => {
-        this.stopFlowOverlayPlay();
-        if (r.drawnSteps.length === 0) return;
-        this.flowOverlayStepIdx = this.flowOverlayStepIdx <= 0 ? r.drawnSteps.length - 1 : this.flowOverlayStepIdx - 1;
-        this.applyHighlightClasses();
-        this.renderOverlayBar();
-      });
-      nextBtn.addEventListener('click', () => {
-        this.stopFlowOverlayPlay();
-        if (r.drawnSteps.length === 0) return;
-        this.flowOverlayStepIdx = this.flowOverlayStepIdx >= r.drawnSteps.length - 1 ? 0 : this.flowOverlayStepIdx + 1;
-        this.applyHighlightClasses();
-        this.renderOverlayBar();
-      });
-      const activeStep = this.flowOverlayStepIdx >= 0 ? r.drawnSteps[this.flowOverlayStepIdx] : null;
-      const unmatchedPreview = r.unmatchedReasons.length > 0
-        ? ` (${r.unmatchedReasons.length} unmatched: ${r.unmatchedReasons.slice(0, 2).map((u) => `#${u.position} ${u.reason}`).join('; ')}${r.unmatchedReasons.length > 2 ? '…' : ''})`
-        : '';
-      const truncNote = r.truncated ? ' · truncated' : '';
-      const statusTxt = activeStep
-        ? `Step ${activeStep.position}/${r.total}: ${activeStep.identifier}`
-        : `${r.drawnSteps.length}/${r.total} steps drawn${unmatchedPreview}${truncNote}`;
-      const statusEl = h('span', {
-        class: 'ov-text',
-        'data-ov-status': 'flow',
-        ...(r.unmatchedReasons.length > 0
-          ? { title: r.unmatchedReasons.map((u) => `Step ${u.position}${u.identifier ? ` (${u.identifier})` : ''}: ${u.reason}`).join('\n') }
-          : {})
-      }, statusTxt);
-      left.append(
-        h('span', { class: 'ov-pill kind-flow' }, `Flow: ${r.route ?? r.entryPoint}`),
-        playBtn,
-        prevBtn,
-        nextBtn,
-        statusEl
-      );
-    } else if (this.timelineCommits) {
-      const commits = this.timelineCommits;
+      left.append(h('span', { class: 'ov-pill kind-flow' }, `Flow: ${r.route ?? r.entryPoint}`), ...this.buildBindingBadge(r.binding));
+      if (r.binding.bound) {
+        const isPlaying = Boolean(this.flowOverlayTimer);
+        const playBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-play' }, isPlaying ? 'Stop' : 'Play');
+        playBtn.addEventListener('click', () => this.toggleFlowOverlayPlay(r));
+        const prevBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-prev', 'aria-label': 'Previous flow step' }, '‹');
+        const nextBtn = h('button', { type: 'button', class: 'ov-btn', 'data-ov-action': 'flow-next', 'aria-label': 'Next flow step' }, '›');
+        prevBtn.addEventListener('click', () => {
+          this.stopFlowOverlayPlay();
+          if (r.drawnSteps.length === 0) return;
+          this.flowOverlayStepIdx = this.flowOverlayStepIdx <= 0 ? r.drawnSteps.length - 1 : this.flowOverlayStepIdx - 1;
+          this.applyHighlightClasses();
+          this.renderOverlayBar();
+        });
+        nextBtn.addEventListener('click', () => {
+          this.stopFlowOverlayPlay();
+          if (r.drawnSteps.length === 0) return;
+          this.flowOverlayStepIdx = this.flowOverlayStepIdx >= r.drawnSteps.length - 1 ? 0 : this.flowOverlayStepIdx + 1;
+          this.applyHighlightClasses();
+          this.renderOverlayBar();
+        });
+        const activeStep = this.flowOverlayStepIdx >= 0 ? r.drawnSteps[this.flowOverlayStepIdx] : null;
+        const unmatchedPreview = r.unmatchedReasons.length > 0
+          ? ` (${r.unmatchedReasons.length} unmatched: ${r.unmatchedReasons.slice(0, 2).map((u) => `#${u.position} ${u.reason}`).join('; ')}${r.unmatchedReasons.length > 2 ? '…' : ''})`
+          : '';
+        const truncNote = r.truncated ? ' · truncated' : '';
+        const statusTxt = activeStep
+          ? `Step ${activeStep.position}/${r.total}: ${activeStep.identifier}`
+          : `${r.drawnSteps.length}/${r.total} steps drawn${unmatchedPreview}${truncNote}`;
+        const statusEl = h('span', {
+          class: 'ov-text',
+          'data-ov-status': 'flow',
+          ...(r.unmatchedReasons.length > 0
+            ? { title: r.unmatchedReasons.map((u) => `Step ${u.position}${u.identifier ? ` (${u.identifier})` : ''}: ${u.reason}`).join('\n') }
+            : {})
+        }, statusTxt);
+        left.append(playBtn, prevBtn, nextBtn, statusEl);
+      } else if (r.unmatchedReasons.length > 0) {
+        const upstreamPreview = r.unmatchedReasons.slice(0, 2).map((u) => `#${u.position} ${u.reason}`).join('; ');
+        left.append(
+          h('span', { class: 'ov-text', 'data-ov-status': 'flow-upstream-unmatched' }, `Upstream unmatched: ${upstreamPreview}${r.unmatchedReasons.length > 2 ? '…' : ''}`)
+        );
+      }
+    } else if (this.timelineOverlay) {
+      const overlay = this.timelineOverlay;
+      const commits = overlay.commits;
       const maxIdx = Math.max(0, commits.length - 1);
-      const r = resolveTimelineWindow(this.currentSlice, commits, this.timelineFrom, this.timelineTo);
+      const r = resolveTimelineWindow(this.currentSlice, overlay, this.timelineFrom, this.timelineTo);
 
-      const fromInput = h('input', {
-        type: 'range',
-        class: 'ov-range',
-        min: '0',
-        max: String(maxIdx),
-        value: String(r.fromIndex),
-        'aria-label': 'Timeline window start commit',
-        'data-ov-input': 'timeline-from'
-      });
-      const toInput = h('input', {
-        type: 'range',
-        class: 'ov-range',
-        min: '0',
-        max: String(maxIdx),
-        value: String(r.toIndex),
-        'aria-label': 'Timeline window end commit',
-        'data-ov-input': 'timeline-to'
-      });
-      const statusSpan = h('span', { class: 'ov-text', 'data-ov-status': 'timeline' }, `${r.spanLabel} · ${r.drawnCount} ${r.drawnCount === 1 ? 'unit' : 'units'} drawn`);
+      left.append(h('span', { class: 'ov-pill kind-timeline' }, overlay.label ?? 'Timeline'), ...this.buildBindingBadge(r.binding));
+      if (r.binding.bound || r.binding.snapshotConsistent) {
+        const fromInput = h('input', {
+          type: 'range',
+          class: 'ov-range',
+          min: '0',
+          max: String(maxIdx),
+          value: String(r.fromIndex),
+          'aria-label': 'Timeline window start commit',
+          'data-ov-input': 'timeline-from'
+        });
+        const toInput = h('input', {
+          type: 'range',
+          class: 'ov-range',
+          min: '0',
+          max: String(maxIdx),
+          value: String(r.toIndex),
+          'aria-label': 'Timeline window end commit',
+          'data-ov-input': 'timeline-to'
+        });
+        const formatTimelineStatus = (tw: ResolvedTimelineWindow): string => {
+          const unmatchedNote = tw.unmatchedReasons.length > 0
+            ? ` · ${tw.unmatchedReasons.length} unmatched (${tw.unmatchedReasons.slice(0, 2).map((u) => `${u.identifier ?? 'ref'}: ${u.reason}`).join('; ')}${tw.unmatchedReasons.length > 2 ? '…' : ''})`
+            : '';
+          return `${tw.spanLabel} · ${tw.drawnCount} ${tw.drawnCount === 1 ? 'unit' : 'units'} drawn${unmatchedNote}`;
+        };
+        const statusSpan = h('span', {
+          class: 'ov-text',
+          'data-ov-status': r.binding.bound ? 'timeline' : 'timeline-unmatched',
+          ...(r.unmatchedReasons.length > 0
+            ? { title: r.unmatchedReasons.map((u) => `${u.commitSha ? `${u.commitSha.slice(0, 7)} ` : ''}${u.identifier ?? 'ref'}${u.type ? `:${u.type}` : ''}: ${u.reason}`).join('\n') }
+            : {})
+        }, formatTimelineStatus(r));
 
-      const onScrub = () => {
-        const a = Number(fromInput.value);
-        const b = Number(toInput.value);
-        this.timelineFrom = Math.min(a, b);
-        this.timelineTo = Math.max(a, b);
-        const updated = resolveTimelineWindow(this.currentSlice!, commits, this.timelineFrom, this.timelineTo);
-        statusSpan.textContent = `${updated.spanLabel} · ${updated.drawnCount} ${updated.drawnCount === 1 ? 'unit' : 'units'} drawn`;
-        this.applyHighlightClasses();
-      };
-      fromInput.addEventListener('input', onScrub);
-      toInput.addEventListener('input', onScrub);
+        const onScrub = () => {
+          const a = Number(fromInput.value);
+          const b = Number(toInput.value);
+          this.timelineFrom = Math.min(a, b);
+          this.timelineTo = Math.max(a, b);
+          const updated = resolveTimelineWindow(this.currentSlice!, overlay, this.timelineFrom, this.timelineTo);
+          statusSpan.textContent = formatTimelineStatus(updated);
+          this.applyHighlightClasses();
+        };
+        const onScrubCommit = () => {
+          this.renderOverlayBar();
+        };
+        fromInput.addEventListener('input', onScrub);
+        toInput.addEventListener('input', onScrub);
+        fromInput.addEventListener('change', onScrubCommit);
+        toInput.addEventListener('change', onScrubCommit);
 
-      left.append(
-        h('span', { class: 'ov-pill kind-timeline' }, 'Timeline'),
-        fromInput,
-        toInput,
-        statusSpan
-      );
+        left.append(fromInput, toInput, statusSpan);
+      }
     } else if (hasDiffSlice && this.baseGraph && this.activeDiff && this.appliedGraph) {
       const sc: DiffScorecard = computeDiffScorecard(this.baseGraph, this.activeDiff, this.appliedGraph);
       const fmtDelta = (n: number) => (n > 0 ? `+${n}` : String(n));
