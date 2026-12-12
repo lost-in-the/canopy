@@ -2223,4 +2223,301 @@ describe('Snapshot binding certificate (WDS-270)', () => {
     });
     expect(verifySnapshotBinding(new GraphIndex(pubNullManifestWithCert).sliceFull(), cert).bound).toBe(true);
   });
+
+  it('reconciles complete flat wrapper certificates alongside matching partial flat wrappers while failing closed on partials-only, conflicts, and invalid explicit containers', () => {
+    const cert = makeCert({ repository: 'synthetic/flat', generation: 'gen_flat_1' });
+    const dirtyCert = makeCert({
+      repository: 'synthetic/flat',
+      generation: 'gen_flat_1',
+      workingTreeState: 'dirty',
+      dirtyFingerprint: 'sha256:dirty-fp-1'
+    });
+    const snakeFlatCert = {
+      repository: cert.repository,
+      git_sha: cert.revision,
+      working_tree_state: cert.workingTreeState,
+      extraction_id: cert.extractionId,
+      generation: cert.generation,
+      artifact_id: cert.artifactId
+    };
+    const partialManifest = {
+      repository: cert.repository,
+      git_sha: cert.revision,
+      generation: cert.generation
+    };
+    const depGraph = {
+      nodes: { A: { type: 'model' } },
+      edges: {}
+    };
+    const matchingOverlay = (c: SnapshotBindingCertificate): ArchBlastOverlay => ({
+      snapshotBinding: c,
+      focus: [['A', 'model']],
+      affected: []
+    });
+
+    // Positive: partial flat manifest + complete camel flat provenance binds matching overlay
+    const pubPartialThenFull = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: partialManifest,
+      provenance: { ...cert },
+      dependencyGraph: depGraph
+    });
+    const slicePartialThenFull = new GraphIndex(pubPartialThenFull).sliceFull();
+    expect(verifySnapshotBinding(slicePartialThenFull, cert).bound).toBe(true);
+    expect(resolveBlastOverlay(slicePartialThenFull, matchingOverlay(cert)).binding.bound).toBe(true);
+
+    // Positive: reverse wrapper order (complete flat manifest + partial flat provenance) binds matching overlay
+    const pubFullThenPartial = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: snakeFlatCert,
+      provenance: partialManifest,
+      dependencyGraph: depGraph
+    });
+    const sliceFullThenPartial = new GraphIndex(pubFullThenPartial).sliceFull();
+    expect(verifySnapshotBinding(sliceFullThenPartial, cert).bound).toBe(true);
+    expect(resolveBlastOverlay(sliceFullThenPartial, matchingOverlay(cert)).binding.bound).toBe(true);
+
+    // Positive: omitted generation on complete flat wrapper inherits unambiguous enclosing generation
+    const pubInheritedGen = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: { repository: cert.repository, git_sha: cert.revision },
+      provenance: {
+        repository: cert.repository,
+        revision: cert.revision,
+        workingTreeState: cert.workingTreeState,
+        extractionId: cert.extractionId,
+        artifactId: cert.artifactId
+      },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubInheritedGen).sliceFull(), cert).bound).toBe(true);
+
+    // Positive: matching complete flat wrappers in both manifest and provenance
+    const pubBothComplete = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: snakeFlatCert,
+      provenance: { ...cert },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubBothComplete).sliceFull(), cert).bound).toBe(true);
+
+    // Negative: sole partial flat wrapper (manifest-only or provenance-only) stays unbound
+    const pubSolePartialManifest = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: partialManifest,
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubSolePartialManifest).sliceFull(), cert).bound).toBe(false);
+
+    const pubSolePartialProv = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      provenance: partialManifest,
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubSolePartialProv).sliceFull(), cert).bound).toBe(false);
+
+    // Negative: complementary partials-only across manifest + provenance must NEVER merge into a synthetic certificate
+    const pubPartialsOnly = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: {
+        repository: cert.repository,
+        git_sha: cert.revision,
+        working_tree_state: cert.workingTreeState
+      },
+      provenance: {
+        extractionId: cert.extractionId,
+        generation: cert.generation,
+        artifactId: cert.artifactId
+      },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubPartialsOnly).sliceFull(), cert).bound).toBe(false);
+
+    // Negative: complete flat + conflicting partial flat (both orders, plus invalid generation and alias contradiction)
+    const pubPartialConflictA = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: { repository: 'other/repo', git_sha: cert.revision, generation: cert.generation },
+      provenance: { ...cert },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubPartialConflictA).sliceFull(), cert).bound).toBe(false);
+
+    const pubPartialConflictB = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: snakeFlatCert,
+      provenance: { repository: cert.repository, git_sha: '0000000000000000000000000000000000000000' },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubPartialConflictB).sliceFull(), cert).bound).toBe(false);
+
+    const pubBadGenFlat = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: { repository: cert.repository, git_sha: cert.revision, generation: '   ' },
+      provenance: { ...cert },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubBadGenFlat).sliceFull(), cert).bound).toBe(false);
+
+    const pubAliasConflictFlat = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: snakeFlatCert,
+      provenance: { repository: cert.repository, repo: 'other/repo' },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubAliasConflictFlat).sliceFull(), cert).bound).toBe(false);
+
+    // Negative: two complete valid but conflicting flat wrappers fail closed
+    const pubFullConflict = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: snakeFlatCert,
+      provenance: { ...cert, artifactId: 'published/gen_flat_1/other.json#sha256:bbb222' },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubFullConflict).sliceFull(), cert).bound).toBe(false);
+
+    // Negative: explicit null/array/incomplete named container (top-level or nested) fails closed despite complete flat wrapper
+    const arrayCert = Object.assign([], cert) as unknown as SnapshotBindingCertificate;
+    const explicitInvalidCases: Array<{ name: string; input: Parameters<typeof fromWoodsPublishedGraph>[0] }> = [
+      {
+        name: 'top-level null snapshot_binding + complete flat provenance',
+        input: {
+          generation: cert.generation,
+          snapshot_binding: null,
+          provenance: { ...cert },
+          dependencyGraph: depGraph
+        }
+      },
+      {
+        name: 'top-level array snapshotBinding + complete flat provenance',
+        input: {
+          generation: cert.generation,
+          snapshotBinding: arrayCert,
+          provenance: { ...cert },
+          dependencyGraph: depGraph
+        }
+      },
+      {
+        name: 'nested null manifest.snapshot_binding + complete flat provenance',
+        input: {
+          generation: cert.generation,
+          manifest: { generation: cert.generation, snapshot_binding: null },
+          provenance: { ...cert },
+          dependencyGraph: depGraph
+        }
+      },
+      {
+        name: 'nested array manifest.snapshotBinding + complete flat provenance',
+        input: {
+          generation: cert.generation,
+          manifest: { generation: cert.generation, snapshotBinding: arrayCert },
+          provenance: { ...cert },
+          dependencyGraph: depGraph
+        }
+      },
+      {
+        name: 'explicit incomplete top-level snapshot_binding + complete flat provenance',
+        input: {
+          generation: cert.generation,
+          snapshot_binding: { repository: cert.repository },
+          provenance: { ...cert },
+          dependencyGraph: depGraph
+        }
+      },
+      {
+        name: 'explicit incomplete nested manifest.snapshot_binding + complete flat provenance',
+        input: {
+          generation: cert.generation,
+          manifest: { generation: cert.generation, snapshot_binding: { repository: cert.repository } },
+          provenance: { ...cert },
+          dependencyGraph: depGraph
+        }
+      }
+    ];
+    for (const tc of explicitInvalidCases) {
+      const g = fromWoodsPublishedGraph(tc.input);
+      expect(verifySnapshotBinding(new GraphIndex(g).sliceFull(), cert).bound, tc.name).toBe(false);
+    }
+
+    // Dirty/clean fingerprint rules with complete + partial flat wrappers
+    const pubDirtyMatch = fromWoodsPublishedGraph({
+      generation: dirtyCert.generation,
+      manifest: {
+        repository: dirtyCert.repository,
+        git_sha: dirtyCert.revision,
+        dirty: true,
+        dirty_fingerprint: dirtyCert.dirtyFingerprint,
+        generation: dirtyCert.generation
+      },
+      provenance: { ...dirtyCert },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubDirtyMatch).sliceFull(), dirtyCert).bound).toBe(true);
+
+    const pubDirtyFpMismatch = fromWoodsPublishedGraph({
+      generation: dirtyCert.generation,
+      manifest: {
+        repository: dirtyCert.repository,
+        git_sha: dirtyCert.revision,
+        dirty: true,
+        dirty_fingerprint: 'sha256:other-fp',
+        generation: dirtyCert.generation
+      },
+      provenance: { ...dirtyCert },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubDirtyFpMismatch).sliceFull(), dirtyCert).bound).toBe(false);
+
+    const pubCleanWithPartialDirtyFp = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: {
+        repository: cert.repository,
+        git_sha: cert.revision,
+        dirty_fingerprint: 'sha256:bogus',
+        generation: cert.generation
+      },
+      provenance: { ...cert },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubCleanWithPartialDirtyFp).sliceFull(), cert).bound).toBe(false);
+
+    const pubDirtySplitNoMerge = fromWoodsPublishedGraph({
+      generation: dirtyCert.generation,
+      manifest: {
+        repository: dirtyCert.repository,
+        git_sha: dirtyCert.revision,
+        dirty: true,
+        extraction_id: dirtyCert.extractionId,
+        generation: dirtyCert.generation,
+        artifact_id: dirtyCert.artifactId
+      },
+      provenance: {
+        dirtyFingerprint: dirtyCert.dirtyFingerprint
+      },
+      dependencyGraph: depGraph
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubDirtySplitNoMerge).sliceFull(), dirtyCert).bound).toBe(false);
+
+    // Legacy absent/null/undefined wrappers remain uncertified (undefined)
+    const pubAbsent = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      dependencyGraph: depGraph
+    });
+    expect(pubAbsent.meta?.snapshotBinding).toBeUndefined();
+
+    const pubNullWrappers = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: null,
+      provenance: null,
+      dependencyGraph: depGraph
+    });
+    expect(pubNullWrappers.meta?.snapshotBinding).toBeUndefined();
+
+    const pubLegacyFieldsOnly = fromWoodsPublishedGraph({
+      generation: cert.generation,
+      manifest: { generation: cert.generation, git_sha: cert.revision },
+      provenance: undefined,
+      dependencyGraph: depGraph
+    });
+    expect(pubLegacyFieldsOnly.meta?.snapshotBinding).toBeUndefined();
+  });
 });

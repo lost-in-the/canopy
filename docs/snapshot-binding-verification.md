@@ -13,7 +13,9 @@ A concrete slice export resolves attachment on the exported slice; certificate-o
 Earlier fixes include certificate-copy isolation, typed identity validation and coherent Timeline/Flow controls.
 
 Parent-executed checks:
-- Typecheck, lint/CSP, link check and production build pass; all **58 tests** pass.
+- Typecheck, lint/CSP, link check and production build pass; all **59 tests** pass.
+- Review6308920292's complete-flat plus matching partial-wrapper compatibility case now passes in either wrapper order; independent reproducer **8/8** and additional six-adapter source checks **452/452** pass. Sole/complementary partials never synthesize a certificate; malformed explicit assertions and conflicting metadata remain refused.
+- Final adapter/test SHA256: `9869ecb275e26e671752d6269aba67215d5752fa4425bbf2418b60df11160522` / `4daf13167ff4112beaaf9364bcb8f64a721435134cf1a1f9fe6d62becbe15cbc`.
 - New independent desired-contract matrix: **134/134 pass**.
 - Additional independent source-and-bundle matrix: **746/746 pass**, rerun by parent.
 - Real Chromium component acceptance: **18/18 pass**, zero page/console/CSP errors.
@@ -27,6 +29,8 @@ The required all-assertions-first contract correctly returns Unbound `repository
 Independent review reproduced this distinction with genuine matching, conflicting and stale results and their clones.
 Matching certificates on a slice without the unit still return `no_matching_units`.
 The old oracle was retained unchanged; its failure is not hidden or described as86green cases.
+
+Historical screenshot source SHA256 at `f94838f` (retained captures, not recaptured for the adapter-only compatibility correction). The component source is unchanged; the full rebuilt E2E and18browser cases above were rerun on the corrected adapter:
 
 Runtime source SHA256 at capture:
 - Exporter: `91827867ecf21a91da8f092bc82203ba1dc744b96cc9eba3cc7f36627129d67f`.

@@ -20,6 +20,7 @@ import type {
   UnloadedStub,
   WorkingTreeState
 } from '../types.ts';
+import { validateSnapshotBindingCertificate } from '../validate.ts';
 
 /** Rails ActiveSupport `to_json` escapes `<`, `>`, `&`, U+2028, U+2029 by default. */
 export const WOODS_MAP_ID_OPTIONS: IdEncodingOptions = { escapeHtmlEntities: true };
@@ -442,34 +443,53 @@ function reconcileSnapshotBindings(opts: {
     wrapperRecords.push({ wrapper: w, hasNested });
   }
 
+  if (hasInvalidContainer) return invalidSnapshotBinding();
+
   if (explicitContainers.length > 0) {
-    for (const rec of wrapperRecords) {
-      activeWrappers.push(rec.wrapper);
-    }
-  } else {
-    for (const rec of wrapperRecords) {
-      if (!rec.hasNested && hasExplicitBindingField(rec.wrapper)) {
-        explicitContainers.push(rec.wrapper);
-      } else {
-        activeWrappers.push(rec.wrapper);
+    const enclosingGen = resolveUnambiguousGeneration(genCandidates);
+    if (enclosingGen.conflict) return invalidSnapshotBinding();
+
+    let canonical: SnapshotBindingCertificate | null = null;
+    for (const container of explicitContainers) {
+      const normalized = normalizeSnapshotBindingPayload(container, enclosingGen.value);
+      if (!normalized) return invalidSnapshotBinding();
+      if (canonical === null) {
+        canonical = normalized;
+      } else if (!certificatesEqual(canonical, normalized)) {
+        return invalidSnapshotBinding();
       }
     }
+
+    if (!canonical) return invalidSnapshotBinding();
+    for (const rec of wrapperRecords) {
+      if (wrapperContradictsCertificate(rec.wrapper, canonical)) {
+        return invalidSnapshotBinding();
+      }
+    }
+    return canonical;
   }
 
-  if (hasInvalidContainer) return invalidSnapshotBinding();
-  if (explicitContainers.length === 0) return undefined;
+  const hasAnyFlatBindingEvidence = wrapperRecords.some(
+    (rec) => !rec.hasNested && hasExplicitBindingField(rec.wrapper)
+  );
+  if (!hasAnyFlatBindingEvidence) return undefined;
 
   const enclosingGen = resolveUnambiguousGeneration(genCandidates);
   if (enclosingGen.conflict) return invalidSnapshotBinding();
 
   let canonical: SnapshotBindingCertificate | null = null;
-  for (const container of explicitContainers) {
-    const normalized = normalizeSnapshotBindingPayload(container, enclosingGen.value);
-    if (!normalized) return invalidSnapshotBinding();
-    if (canonical === null) {
-      canonical = normalized;
-    } else if (!certificatesEqual(canonical, normalized)) {
-      return invalidSnapshotBinding();
+  for (const rec of wrapperRecords) {
+    const normalized = !rec.hasNested
+      ? normalizeSnapshotBindingPayload(rec.wrapper, enclosingGen.value)
+      : undefined;
+    if (normalized && validateSnapshotBindingCertificate(normalized).valid) {
+      if (canonical === null) {
+        canonical = normalized;
+      } else if (!certificatesEqual(canonical, normalized)) {
+        return invalidSnapshotBinding();
+      }
+    } else {
+      activeWrappers.push(rec.wrapper);
     }
   }
 
