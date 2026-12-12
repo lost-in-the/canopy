@@ -83,8 +83,12 @@ function requireNonBlankString(value: unknown): string | null {
 function validateAndNormalizeCertificate(
   raw: SnapshotBindingCertificate | null | undefined
 ): { ok: true; cert: NormalizedCertificate } | { ok: false; field: string; message: string } {
-  if (!raw || typeof raw !== 'object') {
-    return { ok: false, field: 'snapshotBinding', message: 'snapshot binding certificate is missing' };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ok: false,
+      field: 'snapshotBinding',
+      message: !raw ? 'snapshot binding certificate is missing' : 'snapshot binding certificate must be an object'
+    };
   }
   const repository = requireNonBlankString(raw.repository);
   if (!repository) return { ok: false, field: 'repository', message: 'repository identity is required' };
@@ -305,6 +309,63 @@ export function verifySnapshotBinding(
   };
 }
 
+function firstCertificateDiffField(a: NormalizedCertificate, b: NormalizedCertificate): string | null {
+  if (a.repository !== b.repository) return 'repository';
+  if (a.revision !== b.revision) return 'revision';
+  if (a.workingTreeState !== b.workingTreeState) return 'workingTreeState';
+  if (a.dirtyFingerprint !== b.dirtyFingerprint) return 'dirtyFingerprint';
+  if (a.extractionId !== b.extractionId) return 'extractionId';
+  if (a.generation !== b.generation) return 'generation';
+  if (a.artifactId !== b.artifactId) return 'artifactId';
+  return null;
+}
+
+function verifyReconciledOverlayCertificates(
+  targetInput: ArchSliceV1 | ArchGraphV1,
+  certs: Array<SnapshotBindingCertificate | null | undefined>
+): SnapshotBindingResult {
+  const present = certs.filter((c) => c !== undefined);
+  if (present.length === 0) {
+    return verifySnapshotBinding(targetInput, undefined);
+  }
+  if (present.length === 1) {
+    return verifySnapshotBinding(targetInput, present[0]);
+  }
+  const targetCertRaw =
+    targetInput.schemaVersion === 'arch.slice.v1'
+      ? targetInput.snapshotBinding
+      : targetInput.meta?.snapshotBinding;
+  if (!targetCertRaw) {
+    return verifySnapshotBinding(targetInput, undefined);
+  }
+  let canonical: NormalizedCertificate | null = null;
+  for (const rawCert of present) {
+    const check = validateAndNormalizeCertificate(rawCert);
+    if (!check.ok) {
+      return unboundResult(
+        'incomplete_overlay_certificate',
+        `Unbound: overlay certificate is incomplete (${check.message})`,
+        check.field,
+        targetCertRaw
+      );
+    }
+    if (canonical === null) {
+      canonical = check.cert;
+    } else {
+      const diffField = firstCertificateDiffField(canonical, check.cert);
+      if (diffField) {
+        return unboundResult(
+          'incomplete_overlay_certificate',
+          `Unbound: contradictory snapshot binding certificates supplied (${diffField} mismatch)`,
+          diffField,
+          targetCertRaw
+        );
+      }
+    }
+  }
+  return verifySnapshotBinding(targetInput, canonical);
+}
+
 /**
  * Computes a reproducible, locale-independent structural SHA-256 digest over a graph's
  * canonical `(type, identifier, id)` nodes and `(source, via, target, id)` edges.
@@ -350,9 +411,11 @@ export function verifyStructuralDigest(graph: ArchGraphV1, expectedDigest: strin
 }
 
 interface SliceLookup {
-  byId: Map<string, SliceNode>;
+  byId: Map<string, SliceNode | null>;
   /** Collision-free `JSON.stringify([type, identifier])` -> nodeId, or `null` when ambiguous. */
   byTyped: Map<string, string | null>;
+  /** Retained node IDs that appear more than once in the slice (ambiguous identity). */
+  duplicateIds: Set<string>;
 }
 
 function typedUnitKey(type: string, identifier: string): string {
@@ -362,6 +425,7 @@ function typedUnitKey(type: string, identifier: string): string {
 function extractRefMeta(ref: TypedUnitRef | null | undefined): { identifier?: string; type?: string } {
   if (!ref) return {};
   if (typeof ref === 'string') return { identifier: ref };
+  if (!Array.isArray(ref)) return {};
   const identifier = typeof ref[0] === 'string' && ref[0].length > 0 ? ref[0] : undefined;
   const type = typeof ref[1] === 'string' && ref[1].length > 0 ? ref[1] : undefined;
   return {
@@ -371,11 +435,17 @@ function extractRefMeta(ref: TypedUnitRef | null | undefined): { identifier?: st
 }
 
 function buildSliceLookup(slice: ArchSliceV1): SliceLookup {
-  const byId = new Map<string, SliceNode>();
+  const byId = new Map<string, SliceNode | null>();
   const byTyped = new Map<string, string | null>();
+  const duplicateIds = new Set<string>();
   for (const n of slice.nodes) {
     if (n.synthetic || n.status === 'proposed') continue;
-    byId.set(n.id, n);
+    if (byId.has(n.id)) {
+      byId.set(n.id, null);
+      duplicateIds.add(n.id);
+    } else {
+      byId.set(n.id, n);
+    }
     if (n.identifier && n.type) {
       const key = typedUnitKey(n.type, n.identifier);
       const prev = byTyped.get(key);
@@ -386,7 +456,7 @@ function buildSliceLookup(slice: ArchSliceV1): SliceLookup {
       }
     }
   }
-  return { byId, byTyped };
+  return { byId, byTyped, duplicateIds };
 }
 
 interface UnitResolution {
@@ -404,6 +474,17 @@ function resolveTypedRef(lookup: SliceLookup, ref: TypedUnitRef | null | undefin
   if (typeof ref === 'string') {
     return { nodeId: null, reason: 'untyped unit reference' };
   }
+  if (!Array.isArray(ref)) {
+    return { nodeId: null, reason: 'invalid unit reference shape' };
+  }
+  if (ref.length === 1) {
+    const ident = typeof ref[0] === 'string' ? ref[0] : '';
+    if (ident.trim().length === 0) return { nodeId: null, reason: 'missing unit identifier' };
+    return { nodeId: null, reason: 'missing unit type for exact typed binding' };
+  }
+  if (ref.length !== 2) {
+    return { nodeId: null, reason: 'invalid unit reference tuple length' };
+  }
   const ident = typeof ref[0] === 'string' ? ref[0] : '';
   const type = typeof ref[1] === 'string' ? ref[1] : '';
   if (ident.trim().length === 0) return { nodeId: null, reason: 'missing unit identifier' };
@@ -417,6 +498,9 @@ function resolveTypedRef(lookup: SliceLookup, ref: TypedUnitRef | null | undefin
   if (hit === null || hit === undefined) {
     return { nodeId: null, reason: 'ambiguous typed unit identity in slice' };
   }
+  if (lookup.duplicateIds.has(hit)) {
+    return { nodeId: null, reason: 'ambiguous duplicate node id in slice' };
+  }
   return { nodeId: hit };
 }
 
@@ -424,7 +508,7 @@ function resolveUnitWithOptionalId(
   lookup: SliceLookup,
   identifier: string | undefined,
   type: string | undefined,
-  claimedId: string | undefined
+  claimedId: unknown
 ): UnitResolution {
   const ident = typeof identifier === 'string' ? identifier : '';
   const unitType = typeof type === 'string' ? type : '';
@@ -435,11 +519,14 @@ function resolveUnitWithOptionalId(
     return { nodeId: null, reason: 'missing unit type for exact typed binding' };
   }
   const res = resolveTypedRef(lookup, [ident, unitType]);
-  if (typeof claimedId === 'string' && claimedId.length > 0) {
+  if (claimedId !== undefined) {
+    if (typeof claimedId !== 'string' || claimedId.trim().length === 0) {
+      return { nodeId: null, reason: 'invalid unit id' };
+    }
     if (res.nodeId && res.nodeId !== claimedId) {
       return { nodeId: null, reason: 'unit id conflicts with typed unit identity' };
     }
-    if (!res.nodeId && lookup.byId.has(claimedId)) {
+    if (!res.nodeId && lookup.byId.has(claimedId) && !lookup.duplicateIds.has(claimedId)) {
       return { nodeId: null, reason: 'unit id conflicts with typed unit identity' };
     }
   }
@@ -516,7 +603,7 @@ export function resolveBlastOverlay(slice: ArchSliceV1, overlay: ArchBlastOverla
         role: 'affected',
         ...(aff.identifier !== undefined ? { identifier: aff.identifier } : {}),
         ...(aff.type !== undefined ? { type: aff.type } : {}),
-        ...(aff.id !== undefined ? { id: aff.id } : {}),
+        ...(typeof aff.id === 'string' ? { id: aff.id } : {}),
         reason: res.reason ?? 'unit not in current slice'
       });
       continue;
@@ -655,7 +742,7 @@ export function resolveFlowOverlay(slice: ArchSliceV1, overlay: ArchFlowOverlay)
   const findEdge = (a: string | null, b: string | null): string | null => {
     if (!a || !b || a === b) return null;
     for (const e of slice.edges) {
-      if (e.status === 'proposed') continue;
+      if (e.status === 'proposed' || e.status === 'removed') continue;
       if ((e.source === a && e.target === b) || (e.source === b && e.target === a)) {
         return e.id;
       }
@@ -742,8 +829,8 @@ export function resolveTimelineWindow(
   snapshotBinding?: SnapshotBindingCertificate
 ): ResolvedTimelineWindow {
   const commits = Array.isArray(commitsOrOverlay) ? commitsOrOverlay : commitsOrOverlay.commits;
-  const overlayCert = snapshotBinding ?? (Array.isArray(commitsOrOverlay) ? undefined : commitsOrOverlay.snapshotBinding);
-  const snapshotCheck = verifySnapshotBinding(slice, overlayCert);
+  const embeddedCert = Array.isArray(commitsOrOverlay) ? undefined : commitsOrOverlay.snapshotBinding;
+  const snapshotCheck = verifyReconciledOverlayCertificates(slice, [embeddedCert, snapshotBinding]);
   const unmatchedReasons: OverlayUnitUnmatched[] = [];
 
   if (commits.length === 0) {

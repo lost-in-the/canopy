@@ -19,10 +19,10 @@ Canopy shares node and edge IDs byte-for-byte with Ruby's `WoodsMap::GraphElemen
 
 ## Shape
 
-- Core contracts & schemas: `ArchGraphV1`, `ArchNode`, `ArchEdge`, `ArchFlow`, `ArchStateMachine`, `SnapshotBindingCertificate`, `SnapshotBindingResult`, `DataProvider` (`src/core/types.ts`, mirrored in `schemas/arch.graph.v1.schema.json` and `schemas/arch.slice.v1.schema.json`).
-- Pure-JS SHA-256 & identity helpers: `canopyNodeId()`, `canopyEdgeId()`, `compareCodePoints()`, `SYNTHETIC_PREFIX = 'syn:'` (`src/core/ids.ts:3-93`, `src/core/sha256.ts`).
+- Core contracts & schemas: `ArchGraphV1`, `ArchNode`, `ArchEdge`, `ArchFlow`, `ArchStateMachine`, `SnapshotBindingCertificate` (`src/core/types.ts:22-244`, mirrored in `schemas/arch.graph.v1.schema.json` and `schemas/arch.slice.v1.schema.json`); TypeScript-only runtime contracts `SnapshotBindingResult`, `StructuralDigestVerification`, `DataProvider` (`src/core/types.ts:53-85`, `src/core/types.ts:646-688`, not JSON Schema artifacts).
+- Pure-JS SHA-256 & identity helpers: `canopyNodeId()`, `canopyEdgeId()`, `compareCodePoints()`, `SYNTHETIC_PREFIX = 'syn:'` (`src/core/ids.ts:3-98`, `src/core/sha256.ts`).
 - Woods/WoodsMap parity & ingestion: `WOODS_MAP_ID_OPTIONS = { escapeHtmlEntities: true }`, `normalizeSnapshotBindingPayload()`, `fromWoodsMapNeighbourhood()`, `fromWoodsPublishedGraph()`, `fromWoodsExport()`, `createWoodsMapDataProvider()`, `WoodsMapSnapshotExpiredError`, `woodsMapUnitUrl()` (`src/core/adapters/woods-map.ts`).
-- Presets: 44-kind `RAILS_WOODS_PRESET`, `C4_PRESET` (with `domain` = `Module Group`), `resolveKindStyle()` (`src/core/presets.ts:3-105`).
+- Presets: 44-kind `RAILS_WOODS_PRESET`, `C4_PRESET` (with `domain` = `Module Group`), `resolveKindStyle()` (`src/core/presets.ts:3-122`).
 - Validation: `validateGraph()`, `validateSnapshotBindingCertificate()`, `validateDiff()`, `validateSlice()`, `validateLayout()` (`src/core/validate.ts`).
 
 ## Connected to

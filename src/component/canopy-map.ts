@@ -144,6 +144,7 @@ export class CanopyMapElement extends HTMLElement {
   private flowOverlayStepIdx = -1;
   private flowOverlayTimer: ReturnType<typeof setTimeout> | null = null;
   private timelineOverlay: ArchTimelineOverlay | null = null;
+  private timelineRangeBinding: SnapshotBindingCertificate | undefined = undefined;
   private timelineFrom = 0;
   private timelineTo = 0;
 
@@ -1596,6 +1597,7 @@ export class CanopyMapElement extends HTMLElement {
       this.flowOverlay = null;
       this.flowOverlayStepIdx = -1;
       this.timelineOverlay = null;
+      this.timelineRangeBinding = undefined;
     }
     this.renderOverlayBar();
     this.applyHighlightClasses();
@@ -1613,6 +1615,7 @@ export class CanopyMapElement extends HTMLElement {
     if (overlay) {
       this.blastOverlay = null;
       this.timelineOverlay = null;
+      this.timelineRangeBinding = undefined;
     }
     this.renderOverlayBar();
     this.applyHighlightClasses();
@@ -1631,21 +1634,13 @@ export class CanopyMapElement extends HTMLElement {
   ): void {
     if (!commitsOrOverlay) {
       this.timelineOverlay = null;
+      this.timelineRangeBinding = undefined;
     } else if (Array.isArray(commitsOrOverlay)) {
-      this.timelineOverlay = commitsOrOverlay.length > 0
-        ? {
-            commits: commitsOrOverlay,
-            ...(range?.snapshotBinding ? { snapshotBinding: range.snapshotBinding } : {})
-          }
-        : null;
+      this.timelineOverlay = commitsOrOverlay.length > 0 ? { commits: commitsOrOverlay } : null;
+      this.timelineRangeBinding = range?.snapshotBinding;
     } else {
-      const mergedBinding = range?.snapshotBinding ?? commitsOrOverlay.snapshotBinding;
-      this.timelineOverlay = commitsOrOverlay.commits.length > 0
-        ? {
-            ...commitsOrOverlay,
-            ...(mergedBinding ? { snapshotBinding: mergedBinding } : {})
-          }
-        : null;
+      this.timelineOverlay = commitsOrOverlay.commits.length > 0 ? { ...commitsOrOverlay } : null;
+      this.timelineRangeBinding = range?.snapshotBinding;
     }
     if (this.timelineOverlay) {
       this.stopFlowOverlayPlay();
@@ -1666,7 +1661,13 @@ export class CanopyMapElement extends HTMLElement {
     if (this.blastOverlay) return resolveBlastOverlay(this.currentSlice, this.blastOverlay).binding;
     if (this.flowOverlay) return resolveFlowOverlay(this.currentSlice, this.flowOverlay).binding;
     if (this.timelineOverlay) {
-      return resolveTimelineWindow(this.currentSlice, this.timelineOverlay, this.timelineFrom, this.timelineTo).binding;
+      return resolveTimelineWindow(
+        this.currentSlice,
+        this.timelineOverlay,
+        this.timelineFrom,
+        this.timelineTo,
+        this.timelineRangeBinding
+      ).binding;
     }
     return null;
   }
@@ -1677,6 +1678,7 @@ export class CanopyMapElement extends HTMLElement {
     this.flowOverlay = null;
     this.flowOverlayStepIdx = -1;
     this.timelineOverlay = null;
+    this.timelineRangeBinding = undefined;
     this.renderOverlayBar();
     this.applyHighlightClasses();
     this.renderExportText();
@@ -1854,6 +1856,8 @@ export class CanopyMapElement extends HTMLElement {
     if (!layout || expectedSeq !== this.navSeq || this.viewMode !== 'architecture') return false;
 
     // Atomic commit: slice + layout + persisted positions + reconciled selection + HUD
+    this.stopFlowOverlayPlay();
+    this.flowOverlayStepIdx = -1;
     this.currentSlice = slice;
     this.currentLayout = layout;
     this.hasManualPositions = this.applyPersistedPositions(slice, layout);
@@ -3031,7 +3035,13 @@ export class CanopyMapElement extends HTMLElement {
         : null;
     const resolvedTimeline: ResolvedTimelineWindow | null =
       this.viewMode === 'architecture' && this.currentSlice && this.timelineOverlay
-        ? resolveTimelineWindow(this.currentSlice, this.timelineOverlay, this.timelineFrom, this.timelineTo)
+        ? resolveTimelineWindow(
+            this.currentSlice,
+            this.timelineOverlay,
+            this.timelineFrom,
+            this.timelineTo,
+            this.timelineRangeBinding
+          )
         : null;
     const activeFlowStep =
       resolvedFlow?.binding.bound && this.flowOverlayStepIdx >= 0 && this.flowOverlayStepIdx < resolvedFlow.drawnSteps.length
@@ -4036,10 +4046,23 @@ export class CanopyMapElement extends HTMLElement {
 
     if (!this.currentSlice) return;
     if (this.exportFormat === 'markdown') {
+      const activeOverlay = this.blastOverlay
+        ? { kind: 'blast' as const, overlay: this.blastOverlay }
+        : this.flowOverlay
+          ? { kind: 'flow' as const, overlay: this.flowOverlay }
+          : this.timelineOverlay
+            ? {
+                kind: 'timeline' as const,
+                overlay: this.timelineOverlay,
+                fromIndex: this.timelineFrom,
+                toIndex: this.timelineTo,
+                ...(this.timelineRangeBinding !== undefined ? { snapshotBinding: this.timelineRangeBinding } : {})
+              }
+            : undefined;
       this.exportPreEl.textContent = toMarkdown(this.currentSlice, {
         diff: this.activeDiff ?? undefined,
         verify: this.activeVerify ?? undefined,
-        overlayBinding: this.getOverlayBinding() ?? undefined
+        ...(activeOverlay ? { overlay: activeOverlay } : {})
       });
     } else {
       const res = toMermaid(this.currentSlice);
@@ -4124,7 +4147,13 @@ export class CanopyMapElement extends HTMLElement {
       if (r.drawnNodeIds.size > 0) return [...r.drawnNodeIds];
     }
     if (this.timelineOverlay) {
-      const r = resolveTimelineWindow(slice, this.timelineOverlay, this.timelineFrom, this.timelineTo);
+      const r = resolveTimelineWindow(
+        slice,
+        this.timelineOverlay,
+        this.timelineFrom,
+        this.timelineTo,
+        this.timelineRangeBinding
+      );
       if (r.binding.bound && r.touchedNodeIds.size > 0) return [...r.touchedNodeIds];
     }
     if (this.diffMode === 'diff' && slice.viewKind === 'container') {
@@ -4334,9 +4363,17 @@ export class CanopyMapElement extends HTMLElement {
       const overlay = this.timelineOverlay;
       const commits = overlay.commits;
       const maxIdx = Math.max(0, commits.length - 1);
-      const r = resolveTimelineWindow(this.currentSlice, overlay, this.timelineFrom, this.timelineTo);
+      const r = resolveTimelineWindow(
+        this.currentSlice,
+        overlay,
+        this.timelineFrom,
+        this.timelineTo,
+        this.timelineRangeBinding
+      );
 
-      left.append(h('span', { class: 'ov-pill kind-timeline' }, overlay.label ?? 'Timeline'), ...this.buildBindingBadge(r.binding));
+      const badgeWrap = h('span', { class: 'ov-group' });
+      badgeWrap.append(...this.buildBindingBadge(r.binding));
+      left.append(h('span', { class: 'ov-pill kind-timeline' }, overlay.label ?? 'Timeline'), badgeWrap);
       if (r.binding.bound || r.binding.snapshotConsistent) {
         const fromInput = h('input', {
           type: 'range',
@@ -4375,12 +4412,37 @@ export class CanopyMapElement extends HTMLElement {
           const b = Number(toInput.value);
           this.timelineFrom = Math.min(a, b);
           this.timelineTo = Math.max(a, b);
-          const updated = resolveTimelineWindow(this.currentSlice!, overlay, this.timelineFrom, this.timelineTo);
+          const updated = resolveTimelineWindow(
+            this.currentSlice!,
+            overlay,
+            this.timelineFrom,
+            this.timelineTo,
+            this.timelineRangeBinding
+          );
+          badgeWrap.replaceChildren(...this.buildBindingBadge(updated.binding));
+          statusSpan.setAttribute('data-ov-status', updated.binding.bound ? 'timeline' : 'timeline-unmatched');
+          if (updated.unmatchedReasons.length > 0) {
+            statusSpan.setAttribute(
+              'title',
+              updated.unmatchedReasons
+                .map((u) => `${u.commitSha ? `${u.commitSha.slice(0, 7)} ` : ''}${u.identifier ?? 'ref'}${u.type ? `:${u.type}` : ''}: ${u.reason}`)
+                .join('\n')
+            );
+          } else {
+            statusSpan.removeAttribute('title');
+          }
           statusSpan.textContent = formatTimelineStatus(updated);
           this.applyHighlightClasses();
         };
-        const onScrubCommit = () => {
+        const onScrubCommit = (ev: Event) => {
+          const target = ev.currentTarget as HTMLInputElement | null;
+          const focusedInput = target?.getAttribute('data-ov-input');
+          const hadFocus = Boolean(focusedInput && this.root.activeElement === target);
           this.renderOverlayBar();
+          this.renderExportText();
+          if (hadFocus && focusedInput) {
+            this.overlayBarEl.querySelector<HTMLInputElement>(`input[data-ov-input="${focusedInput}"]`)?.focus();
+          }
         };
         fromInput.addEventListener('input', onScrub);
         toInput.addEventListener('input', onScrub);

@@ -514,6 +514,48 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
       }, { from: 0, to: 1 });
       const timelineHitCount = sr.querySelectorAll('.node-g.ov-timeline').length;
 
+      // 4892031774: contradictory embedded + range certificate in setTimelineOverlay must fail closed
+      map.setTimelineOverlay(
+        {
+          snapshotBinding: { ...cert, repository: 'other/repo' },
+          commits: [{ sha: 'abcdef12', date: '2026-12-01', message: 'Touch u1', units: [[u1.identifier, u1.type]] }]
+        },
+        { from: 0, to: 0, snapshotBinding: cert }
+      );
+      const timelineConflictUnbound = map.getOverlayBinding()?.bound === false && sr.querySelectorAll('.node-g.ov-timeline').length === 0;
+
+      // Bare commit array + valid range.snapshotBinding remains supported
+      map.setTimelineOverlay(
+        [
+          { sha: 'abcdef12', date: '2026-12-01', message: 'Touch u1', units: [[u1.identifier, u1.type]] },
+          { sha: 'ccdef456', date: '2026-12-05', message: 'Touch missing', units: [['Missing::Ghost', 'model']] }
+        ],
+        { from: 0, to: 1, snapshotBinding: cert }
+      );
+      const bareTimelineBound = map.getOverlayBinding()?.bound === true;
+
+      // 4892031808, 4892031818, 4892031832: timeline scrub updates badge on input without replacing slider,
+      // refreshes open Markdown export on change, and restores slider keyboard focus
+      const exportToggleBtn = sr.querySelector('[data-action="toggle-export"]');
+      exportToggleBtn?.click();
+      const exportBeforeScrub = sr.querySelector('.export-pre')?.textContent ?? '';
+      const fromSlider = sr.querySelector('input[data-ov-input="timeline-from"]');
+      fromSlider?.focus();
+      if (fromSlider) {
+        fromSlider.value = '1';
+        fromSlider.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      const sliderKeptOnInput = sr.querySelector('input[data-ov-input="timeline-from"]') === fromSlider;
+      const badgeUpdatedOnInput = sr.querySelector('[data-ov-binding]')?.getAttribute('data-ov-binding') === 'unbound';
+      fromSlider?.dispatchEvent(new Event('change', { bubbles: true }));
+      const exportAfterScrub = sr.querySelector('.export-pre')?.textContent ?? '';
+      const exportRefreshedOnCommit =
+        exportBeforeScrub.includes('Overlay binding: **Bound**') &&
+        exportAfterScrub.includes('Overlay binding: **Unbound** (`no_matching_units`)') &&
+        !exportAfterScrub.includes('Overlay binding: **Bound**');
+      const sliderFocusRestored = sr.activeElement?.getAttribute('data-ov-input') === 'timeline-from';
+      exportToggleBtn?.click();
+
       map.clearOverlays();
       await map.setDiff(savedDiff);
       await map.drillIntoContainer('Telemetry');
@@ -566,6 +608,12 @@ async function runScenario(browser, label, cspMode, query = '', screenshotPath =
         unboundDimmedCount,
         flowCurCount,
         timelineHitCount,
+        timelineConflictUnbound,
+        bareTimelineBound,
+        sliderKeptOnInput,
+        badgeUpdatedOnInput,
+        exportRefreshedOnCommit,
+        sliderFocusRestored,
         blinkActive,
         blinkContrastOk,
         cvdChanged,
@@ -933,6 +981,12 @@ try {
     strictTT.overlayCheck.unboundDimmedCount === 0 &&
     strictTT.overlayCheck.flowCurCount === 1 &&
     strictTT.overlayCheck.timelineHitCount === 2 &&
+    strictTT.overlayCheck.timelineConflictUnbound &&
+    strictTT.overlayCheck.bareTimelineBound &&
+    strictTT.overlayCheck.sliderKeptOnInput &&
+    strictTT.overlayCheck.badgeUpdatedOnInput &&
+    strictTT.overlayCheck.exportRefreshedOnCommit &&
+    strictTT.overlayCheck.sliderFocusRestored &&
     strictTT.overlayCheck.blinkActive &&
     strictTT.overlayCheck.blinkContrastOk &&
     strictTT.overlayCheck.cvdChanged &&

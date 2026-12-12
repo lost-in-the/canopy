@@ -639,8 +639,21 @@ export function validateSlice(input: unknown): ValidationResult {
   }
 
   const slice = input as unknown as ArchSliceV1;
+  const nodeIds = new Set<string>();
+  for (let idx = 0; idx < slice.nodes.length; idx++) {
+    const n = slice.nodes[idx];
+    if (!isObject(n) || typeof n.id !== 'string' || !n.id) {
+      issues.push({ path: `$.nodes[${idx}].id`, message: 'node id is required' });
+      continue;
+    }
+    if (nodeIds.has(n.id)) {
+      issues.push({ path: `$.nodes[${idx}].id`, message: `duplicate slice node id "${n.id}"` });
+    } else {
+      nodeIds.add(n.id);
+    }
+  }
   const known = new Set<string>([
-    ...slice.nodes.map((n) => n.id),
+    ...nodeIds,
     ...(Array.isArray(slice.unloadedStubs) ? slice.unloadedStubs.map((s) => s.id) : [])
   ]);
 

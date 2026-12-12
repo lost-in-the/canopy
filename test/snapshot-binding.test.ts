@@ -30,6 +30,7 @@ import {
   type ArchGraphV1,
   type ArchSliceV1,
   type ArchTimelineOverlay,
+  type MarkdownOverlayInput,
   type SnapshotBindingCertificate,
   type SnapshotBindingResult
 } from '../src/core/index.ts';
@@ -669,14 +670,17 @@ describe('Snapshot binding certificate (WDS-270)', () => {
     const boundOnA = verifySnapshotBinding(sliceA, certA);
     expect(boundOnA.bound).toBe(true);
 
-    // Exact positive (slice and graph)
+    // Exact certificate-only recheck (slice and graph): proves snapshot consistency only, never slice attachment Bound
     const mdExactSlice = toMarkdown(sliceA, { overlayBinding: boundOnA });
-    expect(mdExactSlice).toContain('Overlay binding: **Bound**');
+    expect(mdExactSlice).toContain('Overlay binding: **Snapshot consistent**');
+    expect(mdExactSlice).toContain('unit attachment not checked');
+    expect(mdExactSlice).not.toContain('Overlay binding: **Bound**');
     expect(mdExactSlice).toContain('unauthenticated');
     expect(mdExactSlice).toContain('runtime not checked');
 
     const mdExactGraph = toMarkdown(graphA, { overlayCertificate: certA });
-    expect(mdExactGraph).toContain('Overlay binding: **Bound**');
+    expect(mdExactGraph).toContain('Overlay binding: **Snapshot consistent**');
+    expect(mdExactGraph).not.toContain('Overlay binding: **Bound**');
 
     // Cross-repo negative: boundOnA passed while exporting sliceB must be Unbound!
     const mdCrossRepo = toMarkdown(sliceB, { overlayBinding: boundOnA });
@@ -882,10 +886,15 @@ describe('Snapshot binding certificate (WDS-270)', () => {
     const resolved = resolveBlastOverlay(nbSlice, blast);
     expect(resolved.binding.bound).toBe(true);
 
-    const mdBound = toMarkdown(nbSlice, { overlayBinding: resolved.binding });
+    const mdBound = toMarkdown(nbSlice, { overlay: { kind: 'blast', overlay: blast } });
     expect(mdBound).toContain('Snapshot binding:');
     expect(mdBound).toContain('runtime not checked');
     expect(mdBound).toContain('Overlay binding: **Bound**');
+
+    const mdCertOnly = toMarkdown(nbSlice, { overlayBinding: resolved.binding });
+    expect(mdCertOnly).toContain('Overlay binding: **Snapshot consistent**');
+    expect(mdCertOnly).toContain('unit attachment not checked');
+    expect(mdCertOnly).not.toContain('Overlay binding: **Bound**');
 
     const timeline = fromWoodsMapTimelineOverlay({
       commits: [{ sha: 'abc12345', date: '2026-12-01', message: 'Init', units: [['FieldStation', 'model']] }],
@@ -1262,5 +1271,956 @@ describe('Snapshot binding certificate (WDS-270)', () => {
       }
     });
     expect(nbLegacy.snapshotBinding).toBeUndefined();
+  });
+
+  it('reconciles timeline certificates, isolates slice certificate ownership, rejects array certs, and supports partial flat provenance with complete cert', () => {
+    const cert = makeCert({ generation: 'gen_101' });
+    const otherCert = makeCert({ generation: 'gen_101', repository: 'other/repo' });
+    const graph = makeFixtureGraph(cert, 'gen_101');
+    const idx = new GraphIndex(graph);
+    const sliceA = idx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Billing' });
+    const sliceB = idx.sliceFull();
+
+    // 4892031999: explicit 5th-arg cert must NOT hide contradictory embedded overlay.snapshotBinding
+    const rContraTimeline = resolveTimelineWindow(
+      sliceA,
+      {
+        snapshotBinding: otherCert,
+        commits: [{ sha: '1111aaaa', date: '2026-12-01', message: 'touch', units: [['Billing::Invoice', 'model']] }]
+      },
+      0,
+      0,
+      cert
+    );
+    expect(rContraTimeline.binding.bound).toBe(false);
+    expect(rContraTimeline.binding.reason).toBe('incomplete_overlay_certificate');
+    expect(rContraTimeline.drawnCount).toBe(0);
+
+    // Invalid explicit 5th-arg (null) alongside valid embedded cert fails closed
+    const rNullArgTimeline = resolveTimelineWindow(
+      sliceA,
+      {
+        snapshotBinding: cert,
+        commits: [{ sha: '1111aaaa', date: '2026-12-01', message: 'touch', units: [['Billing::Invoice', 'model']] }]
+      },
+      0,
+      0,
+      null as unknown as SnapshotBindingCertificate
+    );
+    expect(rNullArgTimeline.binding.bound).toBe(false);
+    expect(rNullArgTimeline.drawnCount).toBe(0);
+
+    // Positive: bare commit array + valid 5th-arg cert still binds; identical embedded + 5th-arg binds
+    const rBareArray = resolveTimelineWindow(
+      sliceA,
+      [{ sha: '1111aaaa', date: '2026-12-01', message: 'touch', units: [['Billing::Invoice', 'model']] }],
+      0,
+      0,
+      cert
+    );
+    expect(rBareArray.binding.bound).toBe(true);
+    expect(rBareArray.drawnCount).toBe(1);
+
+    const rMatchingBoth = resolveTimelineWindow(
+      sliceA,
+      {
+        snapshotBinding: cert,
+        commits: [{ sha: '1111aaaa', date: '2026-12-01', message: 'touch', units: [['Billing::Invoice', 'model']] }]
+      },
+      0,
+      0,
+      cert
+    );
+    expect(rMatchingBoth.binding.bound).toBe(true);
+    expect(rMatchingBoth.drawnCount).toBe(1);
+
+    // 4892032008: projected slices must not alias graph.meta.snapshotBinding
+    expect(sliceA.snapshotBinding).not.toBe(graph.meta?.snapshotBinding);
+    expect(sliceB.snapshotBinding).not.toBe(graph.meta?.snapshotBinding);
+    expect(sliceA.snapshotBinding).not.toBe(sliceB.snapshotBinding);
+    sliceA.snapshotBinding!.revision = 'mutated-revision';
+    expect(graph.meta?.snapshotBinding?.revision).toBe(cert.revision);
+    expect(sliceB.snapshotBinding?.revision).toBe(cert.revision);
+    expect(verifySnapshotBinding(sliceB, cert).bound).toBe(true);
+    expect(verifySnapshotBinding(sliceA, cert).bound).toBe(false);
+
+    // Malformed certificate on graph stays visibly invalid and unshared across projected slices
+    const badCert = makeCert({ workingTreeState: 'clean', dirtyFingerprint: 'sha256:bad' });
+    const badGraph: ArchGraphV1 = { ...graph, meta: { ...graph.meta, snapshotBinding: badCert } };
+    const badSlice = new GraphIndex(badGraph).sliceFull();
+    expect(badSlice.snapshotBinding).not.toBe(badCert);
+    expect(validateSnapshotBindingCertificate(badSlice.snapshotBinding).valid).toBe(false);
+    expect(verifySnapshotBinding(badSlice, cert).bound).toBe(false);
+
+    // 4892031938: array carrying certificate fields must be rejected consistently
+    const arrayCert = Object.assign([], cert) as unknown as SnapshotBindingCertificate;
+    expect(validateSnapshotBindingCertificate(arrayCert).valid).toBe(false);
+    const arrayCheck = verifySnapshotBinding(sliceB, arrayCert);
+    expect(arrayCheck.bound).toBe(false);
+    expect(arrayCheck.reason).toBe('incomplete_overlay_certificate');
+
+    // 4892031842: complete top-level cert + matching partial flat provenance binds; mismatch/invalid fails; partial flat alone fails
+    const partialFlatProv = { repository: cert.repository, revision: cert.revision, generation: cert.generation };
+    const exportedWithPartialProv = fromWoodsExport({
+      generation: cert.generation,
+      snapshotBinding: cert,
+      provenance: partialFlatProv,
+      units: [{ identifier: 'Billing::Invoice', type: 'model', domain_cluster: 'Billing' }],
+      edges: []
+    });
+    expect(verifySnapshotBinding(new GraphIndex(exportedWithPartialProv).sliceFull(), cert).bound).toBe(true);
+
+    const blastWithPartialProv = fromWoodsMapBlastOverlay({
+      snapshotBinding: cert,
+      provenance: partialFlatProv,
+      focus: [['Billing::Invoice', 'model']],
+      affected: []
+    });
+    expect(resolveBlastOverlay(sliceB, blastWithPartialProv).binding.bound).toBe(true);
+
+    const mismatchFlatProv = fromWoodsMapBlastOverlay({
+      snapshotBinding: cert,
+      provenance: { repository: 'other/repo', revision: cert.revision, generation: cert.generation },
+      focus: [['Billing::Invoice', 'model']],
+      affected: []
+    });
+    expect(resolveBlastOverlay(sliceB, mismatchFlatProv).binding.bound).toBe(false);
+
+    const blankFlatProv = fromWoodsMapBlastOverlay({
+      snapshotBinding: cert,
+      provenance: { repository: '   ', revision: cert.revision, generation: cert.generation },
+      focus: [['Billing::Invoice', 'model']],
+      affected: []
+    });
+    expect(resolveBlastOverlay(sliceB, blankFlatProv).binding.bound).toBe(false);
+
+    const solePartialFlat = fromWoodsMapBlastOverlay({
+      provenance: partialFlatProv,
+      focus: [['Billing::Invoice', 'model']],
+      affected: []
+    });
+    expect(resolveBlastOverlay(sliceB, solePartialFlat).binding.bound).toBe(false);
+
+    // 4892031875: provenance-only fromWoodsPublishedGraph aligns graph generation with valid cert and fails closed on invalid generation
+    const depGraph = {
+      nodes: { FieldStation: { type: 'model', file_path: 'app/models/field_station.rb' } },
+      edges: {}
+    };
+    const pubProvOnly = fromWoodsPublishedGraph({
+      dependencyGraph: depGraph,
+      provenance: {
+        repository: cert.repository,
+        revision: cert.revision,
+        working_tree_state: cert.workingTreeState,
+        extraction_id: cert.extractionId,
+        generation: cert.generation,
+        artifact_id: cert.artifactId
+      }
+    });
+    expect(pubProvOnly.generation).toBe(cert.generation);
+    expect(verifySnapshotBinding(new GraphIndex(pubProvOnly).sliceFull(), cert).bound).toBe(true);
+
+    const pubProvBadGen = fromWoodsPublishedGraph({
+      dependencyGraph: depGraph,
+      provenance: {
+        repository: cert.repository,
+        revision: cert.revision,
+        working_tree_state: cert.workingTreeState,
+        extraction_id: cert.extractionId,
+        generation: '   ',
+        artifact_id: cert.artifactId
+      }
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubProvBadGen).sliceFull(), cert).bound).toBe(false);
+  });
+
+  it('enforces exact attachment identity: duplicate IDs, tuple shapes, non-string unit IDs, Rails HTML-escaped IDs, and neighbourhood cert types', () => {
+    const cert = makeCert({ generation: 'gen_101' });
+    const baseSlice = new GraphIndex(makeFixtureGraph(cert, 'gen_101')).sliceContainer({
+      groupingMode: 'domainCluster',
+      containerName: 'Billing'
+    });
+    const invoiceModelId = canopyNodeId('Billing::Invoice', 'model', WOODS_MAP_ID_OPTIONS);
+    const invoiceServiceId = canopyNodeId('Billing::Invoice', 'service', WOODS_MAP_ID_OPTIONS);
+
+    // 4892031951: duplicate retained node IDs fail both validateSlice AND direct resolvers
+    const dupIdSlice: ArchSliceV1 = {
+      ...baseSlice,
+      nodes: [
+        { id: 'dup_shared', identifier: 'Billing::Invoice', label: 'Invoice', type: 'model', kind: 'model', synthetic: false },
+        { id: 'dup_shared', identifier: 'Billing::Payment', label: 'Payment', type: 'service', kind: 'service', synthetic: false }
+      ],
+      edges: []
+    };
+    expect(validateSlice(dupIdSlice).valid).toBe(false);
+    const rDupBlast = resolveBlastOverlay(dupIdSlice, {
+      snapshotBinding: cert,
+      focus: [['Billing::Invoice', 'model']],
+      affected: []
+    });
+    expect(rDupBlast.binding.bound).toBe(false);
+    expect(rDupBlast.unmatchedReasons[0]?.reason).toBe('ambiguous duplicate node id in slice');
+
+    const rDupFlow = resolveFlowOverlay(dupIdSlice, {
+      entryPoint: 'Test#dup',
+      snapshotBinding: cert,
+      total: 1,
+      steps: [{ position: 1, identifier: 'Billing::Invoice', type: 'model' }]
+    });
+    expect(rDupFlow.binding.bound).toBe(false);
+    expect(rDupFlow.unmatchedReasons[0]?.reason).toBe('ambiguous duplicate node id in slice');
+
+    // Synthetic/proposed node sharing an ID does not poison retained lookup; same-name/different-type with distinct IDs still binds
+    const withSyntheticSameId: ArchSliceV1 = {
+      ...baseSlice,
+      nodes: [
+        ...baseSlice.nodes,
+        { id: invoiceModelId, identifier: 'Shadow', label: 'Shadow', type: 'domain', kind: 'domain', synthetic: true }
+      ]
+    };
+    const rRetainedOnly = resolveBlastOverlay(withSyntheticSameId, {
+      snapshotBinding: cert,
+      focus: [['Billing::Invoice', 'model']],
+      affected: [{ id: invoiceServiceId, identifier: 'Billing::Invoice', type: 'service', distance: 1 }]
+    });
+    expect(rRetainedOnly.binding.bound).toBe(true);
+    expect(rRetainedOnly.focusIds.has(invoiceModelId)).toBe(true);
+    expect(rRetainedOnly.distanceByNodeId.get(invoiceServiceId)).toBe(1);
+
+    // 4892031971: non-array object {'0':'Billing::Invoice','1':'model'} and 3-element tuples must fail closed
+    const objPair = { '0': 'Billing::Invoice', '1': 'model' } as unknown as [string, string];
+    const extraTuple = ['Billing::Invoice', 'model', 'extra'] as unknown as [string, string];
+    const rBadTuples = resolveBlastOverlay(baseSlice, {
+      snapshotBinding: cert,
+      focus: [objPair, extraTuple],
+      affected: []
+    });
+    expect(rBadTuples.binding.bound).toBe(false);
+    expect(rBadTuples.activeNodeIds.size).toBe(0);
+    expect(rBadTuples.unmatchedReasons.map((u) => u.reason)).toEqual([
+      'invalid unit reference shape',
+      'invalid unit reference tuple length'
+    ]);
+
+    // 4892031900: Flow/Blast adapters preserve non-string IDs and resolver rejects them as invalid
+    const numIdBlast = fromWoodsMapBlastOverlay({
+      snapshotBinding: cert,
+      focus: [],
+      affected: [{ id: 123 as unknown as string, identifier: 'Billing::Invoice', type: 'model', distance: 1 }]
+    });
+    const rNumBlast = resolveBlastOverlay(baseSlice, numIdBlast);
+    expect(rNumBlast.binding.bound).toBe(false);
+    expect(rNumBlast.activeNodeIds.size).toBe(0);
+    expect(rNumBlast.unmatchedReasons[0]?.reason).toBe('invalid unit id');
+
+    const numIdFlow = fromWoodsMapFlowOverlay({
+      entry_point: 'Test#num',
+      snapshotBinding: cert,
+      steps: [{ position: 1, id: 456 as unknown as string, identifier: 'Billing::Invoice', type: 'model' }]
+    });
+    const rNumFlow = resolveFlowOverlay(baseSlice, numIdFlow);
+    expect(rNumFlow.binding.bound).toBe(false);
+    expect(rNumFlow.drawnSteps).toHaveLength(0);
+    expect(rNumFlow.unmatchedReasons[0]?.reason).toBe('invalid unit id');
+
+    // 4892031883: fromWoodsExport defaults to WOODS_MAP_ID_OPTIONS (Rails HTML-escaped) and preserves explicit overrides
+    const ampGraph = fromWoodsExport({
+      generation: cert.generation,
+      snapshotBinding: cert,
+      units: [{ identifier: 'A&B', type: 'model', domain_cluster: 'Core' }],
+      edges: []
+    });
+    const railsAmpId = canopyNodeId('A&B', 'model', WOODS_MAP_ID_OPTIONS);
+    const stdAmpId = canopyNodeId('A&B', 'model', { escapeHtmlEntities: false });
+    expect(railsAmpId).not.toBe(stdAmpId);
+    expect(ampGraph.nodes[0]?.id).toBe(railsAmpId);
+
+    const ampSlice = new GraphIndex(ampGraph).sliceFull();
+    const rAmpBlast = resolveBlastOverlay(ampSlice, {
+      snapshotBinding: cert,
+      focus: [],
+      affected: [{ id: railsAmpId, identifier: 'A&B', type: 'model', distance: 1 }]
+    });
+    expect(rAmpBlast.binding.bound).toBe(true);
+
+    const ampOverrideGraph = fromWoodsExport({
+      generation: cert.generation,
+      idOptions: { escapeHtmlEntities: false },
+      units: [{ identifier: 'A&B', type: 'model', domain_cluster: 'Core' }],
+      edges: []
+    });
+    expect(ampOverrideGraph.nodes[0]?.id).toBe(stdAmpId);
+
+    // 4892031855: WoodsMapNeighbourhoodPayload accepts top-level snapshotBinding & snapshot_binding directly
+    const nbTopCert = fromWoodsMapNeighbourhood({
+      schema_version: 1,
+      snapshotBinding: cert,
+      query: { centre: 'A&B', type: 'model' },
+      provenance: { generation: cert.generation },
+      elements: {
+        nodes: [{ data: { id: railsAmpId, identifier: 'A&B', type: 'model' } }],
+        edges: []
+      }
+    });
+    expect(verifySnapshotBinding(nbTopCert, cert).bound).toBe(true);
+  });
+
+  it('keeps Markdown export safe on malformed cert fields, separates snapshot consistency from slice attachment, and skips removed Flow edges', () => {
+    const cert = makeCert({ generation: 'gen_101' });
+    const multiContainerGraph = fromWoodsExport({
+      generation: cert.generation,
+      title: 'Multi Container',
+      snapshotBinding: cert,
+      units: [
+        { identifier: 'Billing::Invoice', type: 'model', domain_cluster: 'Billing' },
+        { identifier: 'Billing::Service', type: 'service', domain_cluster: 'Billing' },
+        { identifier: 'Shipping::Parcel', type: 'model', domain_cluster: 'Shipping' }
+      ],
+      edges: [
+        { from: 'Billing::Service', from_type: 'service', to: 'Billing::Invoice', to_type: 'model', via: 'call' }
+      ]
+    });
+    const idx = new GraphIndex(multiContainerGraph);
+    const sliceBilling = idx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Billing' });
+    const sliceShipping = idx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Shipping' });
+
+    // 4892031914: non-string cert fields must not throw in toMarkdown and must preserve diagram
+    const malformedGraph: ArchGraphV1 = {
+      ...multiContainerGraph,
+      meta: {
+        ...multiContainerGraph.meta,
+        snapshotBinding: {
+          repository: ['org/repo'],
+          revision: { sha: 'abc' },
+          workingTreeState: ['clean'],
+          extractionId: 42,
+          generation: cert.generation,
+          artifactId: {}
+        } as unknown as SnapshotBindingCertificate
+      }
+    };
+    const mdMalformed = toMarkdown(malformedGraph);
+    expect(mdMalformed).toContain('Snapshot binding: `invalid` @ `invalid` (`invalid`) · Extraction: `invalid` · Artifact: `invalid`');
+    expect(mdMalformed).toContain('```mermaid');
+    expect(verifySnapshotBinding(malformedGraph, cert).bound).toBe(false);
+
+    // 4892031925: binding from Billing reused on same-snapshot Shipping slice must NOT claim attachment Bound
+    const blastOnBilling: ArchBlastOverlay = {
+      snapshotBinding: cert,
+      focus: [['Billing::Invoice', 'model']],
+      affected: []
+    };
+    const rBilling = resolveBlastOverlay(sliceBilling, blastOnBilling);
+    expect(rBilling.binding.bound).toBe(true);
+
+    const mdReusedCertOnly = toMarkdown(sliceShipping, { overlayBinding: rBilling.binding });
+    expect(mdReusedCertOnly).toContain('Overlay binding: **Snapshot consistent**');
+    expect(mdReusedCertOnly).toContain('unit attachment not checked');
+    expect(mdReusedCertOnly).not.toContain('Overlay binding: **Bound**');
+
+    // Actual re-resolution via opts.overlay emits Bound on Billing and Unbound (no_matching_units) on Shipping
+    const mdResolvedBilling = toMarkdown(sliceBilling, { overlay: { kind: 'blast', overlay: blastOnBilling } });
+    expect(mdResolvedBilling).toContain('Overlay binding: **Bound**');
+
+    const mdResolvedShipping = toMarkdown(sliceShipping, { overlay: { kind: 'blast', overlay: blastOnBilling } });
+    expect(mdResolvedShipping).toContain('Overlay binding: **Unbound** (`no_matching_units`)');
+    expect(mdResolvedShipping).not.toContain('Overlay binding: **Bound**');
+
+    // 4892031985: resolveFlowOverlay skips removed edges, preferring live parallel edge or marking removed-only undrawn
+    const svcId = canopyNodeId('Billing::Service', 'service', WOODS_MAP_ID_OPTIONS);
+    const invId = canopyNodeId('Billing::Invoice', 'model', WOODS_MAP_ID_OPTIONS);
+    const removedOnlySlice: ArchSliceV1 = {
+      ...sliceBilling,
+      edges: [
+        { id: 'e_removed', source: svcId, target: invId, via: 'call', weight: 1, async: false, synthetic: false, status: 'removed' }
+      ]
+    };
+    const rFlowRemovedOnly = resolveFlowOverlay(removedOnlySlice, {
+      entryPoint: 'Billing::Service#call',
+      snapshotBinding: cert,
+      total: 2,
+      steps: [
+        { position: 1, identifier: 'Billing::Service', type: 'service' },
+        { position: 2, identifier: 'Billing::Invoice', type: 'model', from: ['Billing::Service', 'service'], to: ['Billing::Invoice', 'model'] }
+      ]
+    });
+    expect(rFlowRemovedOnly.drawnEdgeIds.size).toBe(0);
+    expect(rFlowRemovedOnly.unmatchedReasons.some((u) => u.reason === 'edge not drawn in current slice')).toBe(true);
+
+    const parallelLiveSlice: ArchSliceV1 = {
+      ...sliceBilling,
+      edges: [
+        { id: 'e_removed', source: svcId, target: invId, via: 'call', weight: 1, async: false, synthetic: false, status: 'removed' },
+        { id: 'e_live', source: svcId, target: invId, via: 'call', weight: 1, async: false, synthetic: false, status: 'existing' }
+      ]
+    };
+    const rFlowParallel = resolveFlowOverlay(parallelLiveSlice, {
+      entryPoint: 'Billing::Service#call',
+      snapshotBinding: cert,
+      total: 2,
+      steps: [
+        { position: 1, identifier: 'Billing::Service', type: 'service' },
+        { position: 2, identifier: 'Billing::Invoice', type: 'model', from: ['Billing::Service', 'service'], to: ['Billing::Invoice', 'model'] }
+      ]
+    });
+    expect(rFlowParallel.drawnEdgeIds.has('e_live')).toBe(true);
+    expect(rFlowParallel.drawnEdgeIds.has('e_removed')).toBe(false);
+  });
+
+  it('reconciles all supplied overlay certificate assertions on graph Markdown exports without hiding conflicts or invalid certs', () => {
+    const cert = makeCert({ repository: 'synthetic/repo', generation: 'gen_101' });
+    const otherRepoCert = makeCert({ repository: 'other/repo', generation: 'gen_101' });
+    const graph = makeFixtureGraph(cert, 'gen_101');
+    const commits: ArchTimelineOverlay['commits'] = [
+      { sha: '1111aaaa', date: '2026-12-01', message: 'Touch model', units: [['Billing::Invoice', 'model']] }
+    ];
+
+    // Positive controls: graph export claims Snapshot consistent only, never attachment Bound
+    const mdMatchingDual = toMarkdown(graph, {
+      overlay: { kind: 'timeline', overlay: { snapshotBinding: cert, commits }, snapshotBinding: cert },
+      overlayCertificate: cert
+    });
+    expect(mdMatchingDual).toContain('Overlay binding: **Snapshot consistent**');
+    expect(mdMatchingDual).toContain('unit attachment not checked');
+    expect(mdMatchingDual).not.toContain('Overlay binding: **Bound**');
+
+    const mdEmbeddedOnly = toMarkdown(graph, {
+      overlay: { kind: 'timeline', overlay: { snapshotBinding: cert, commits } }
+    });
+    expect(mdEmbeddedOnly).toContain('Overlay binding: **Snapshot consistent**');
+    expect(mdEmbeddedOnly).not.toContain('Overlay binding: **Bound**');
+
+    const mdExplicitBareArray = toMarkdown(graph, {
+      overlay: { kind: 'timeline', overlay: commits, snapshotBinding: cert }
+    });
+    expect(mdExplicitBareArray).toContain('Overlay binding: **Snapshot consistent**');
+    expect(mdExplicitBareArray).not.toContain('Overlay binding: **Bound**');
+
+    // Negative: explicit matching timeline cert or overlayCertificate must NOT hide contradictory embedded cert
+    const mdRepoConflictTimeline = toMarkdown(graph, {
+      overlay: { kind: 'timeline', overlay: { snapshotBinding: otherRepoCert, commits }, snapshotBinding: cert }
+    });
+    expect(mdRepoConflictTimeline).toContain('Overlay binding: **Unbound** (`repository_mismatch`)');
+    expect(mdRepoConflictTimeline).not.toContain('Snapshot consistent');
+    expect(mdRepoConflictTimeline).not.toContain('Overlay binding: **Bound**');
+
+    const mdRepoConflictOptCert = toMarkdown(graph, {
+      overlay: { kind: 'timeline', overlay: { snapshotBinding: otherRepoCert, commits } },
+      overlayCertificate: cert
+    });
+    expect(mdRepoConflictOptCert).toContain('Overlay binding: **Unbound** (`repository_mismatch`)');
+    expect(mdRepoConflictOptCert).not.toContain('Snapshot consistent');
+
+    const mdRepoConflictBlast = toMarkdown(graph, {
+      overlay: {
+        kind: 'blast',
+        overlay: { snapshotBinding: otherRepoCert, focus: [['Billing::Invoice', 'model']], affected: [] }
+      },
+      overlayCertificate: cert
+    });
+    expect(mdRepoConflictBlast).toContain('Overlay binding: **Unbound** (`repository_mismatch`)');
+    expect(mdRepoConflictBlast).not.toContain('Snapshot consistent');
+
+    // Negative: explicit invalid (null) assertion alongside valid embedded cert must fail closed
+    const mdExplicitNullTimeline = toMarkdown(graph, {
+      overlay: {
+        kind: 'timeline',
+        overlay: { snapshotBinding: cert, commits },
+        snapshotBinding: null as unknown as SnapshotBindingCertificate
+      }
+    });
+    expect(mdExplicitNullTimeline).toContain('Overlay binding: **Unbound** (`missing_overlay_certificate`)');
+    expect(mdExplicitNullTimeline).not.toContain('Snapshot consistent');
+
+    const mdExplicitNullOptCert = toMarkdown(graph, {
+      overlay: { kind: 'timeline', overlay: { snapshotBinding: cert, commits } },
+      overlayCertificate: null as unknown as SnapshotBindingCertificate
+    });
+    expect(mdExplicitNullOptCert).toContain('Overlay binding: **Unbound** (`missing_overlay_certificate`)');
+    expect(mdExplicitNullOptCert).not.toContain('Snapshot consistent');
+
+    // Negative: malformed assertions (array cert, clean+dirtyFingerprint) and bare array without cert must fail closed
+    const arrayCert = Object.assign([], cert) as unknown as SnapshotBindingCertificate;
+    const mdMalformedArray = toMarkdown(graph, {
+      overlay: { kind: 'timeline', overlay: { snapshotBinding: cert, commits }, snapshotBinding: arrayCert }
+    });
+    expect(mdMalformedArray).toContain('Overlay binding: **Unbound** (`incomplete_overlay_certificate`)');
+    expect(mdMalformedArray).not.toContain('Snapshot consistent');
+
+    const malformedEmbedded = makeCert({
+      repository: 'synthetic/repo',
+      generation: 'gen_101',
+      workingTreeState: 'clean',
+      dirtyFingerprint: 'sha256:bad'
+    });
+    const mdMalformedEmbedded = toMarkdown(graph, {
+      overlay: { kind: 'timeline', overlay: { snapshotBinding: malformedEmbedded, commits }, snapshotBinding: cert }
+    });
+    expect(mdMalformedEmbedded).toContain('Overlay binding: **Unbound** (`incomplete_overlay_certificate`)');
+    expect(mdMalformedEmbedded).not.toContain('Snapshot consistent');
+
+    const mdBareArrayNoCert = toMarkdown(graph, {
+      overlay: { kind: 'timeline', overlay: commits }
+    });
+    expect(mdBareArrayNoCert).toContain('Overlay binding: **Unbound** (`missing_overlay_certificate`)');
+    expect(mdBareArrayNoCert).not.toContain('Snapshot consistent');
+  });
+
+  it('reconciles all overlay certificate assertions consistently across Blast, Flow, Timeline, graph, slice, and certificate-only Markdown exports', () => {
+    const certA = makeCert({ repository: 'synthetic/a', generation: 'gen_101' });
+    const certB = makeCert({ repository: 'synthetic/b', generation: 'gen_101' });
+    const certStale = makeCert({ repository: 'synthetic/a', generation: 'gen_102' });
+    const arrayCertA = Object.assign([], certA) as unknown as SnapshotBindingCertificate;
+    const malformedCertA = makeCert({
+      repository: 'synthetic/a',
+      generation: 'gen_101',
+      workingTreeState: 'clean',
+      dirtyFingerprint: 'sha256:bad'
+    });
+
+    const makeSplitGraph = (cert: SnapshotBindingCertificate) =>
+      fromWoodsExport({
+        generation: cert.generation,
+        title: `Matrix ${cert.repository}`,
+        snapshotBinding: cert,
+        units: [
+          { identifier: 'Billing::Invoice', type: 'model', domain_cluster: 'Billing' },
+          { identifier: 'Billing::Invoice', type: 'service', domain_cluster: 'Billing' },
+          { identifier: 'Billing::InvoicesController', type: 'controller', domain_cluster: 'Billing' },
+          { identifier: 'Shipping::Parcel', type: 'model', domain_cluster: 'Shipping' }
+        ],
+        edges: [
+          { from: 'Billing::InvoicesController', from_type: 'controller', to: 'Billing::Invoice', to_type: 'service', via: 'call' },
+          { from: 'Billing::Invoice', from_type: 'service', to: 'Billing::Invoice', to_type: 'model', via: 'call' }
+        ]
+      });
+
+    const graphA = makeSplitGraph(certA);
+    const idxA = new GraphIndex(graphA);
+    const sliceBillingA = idxA.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Billing' });
+    const sliceShippingA = idxA.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Shipping' });
+    const sliceBillingB = new GraphIndex(makeSplitGraph(certB)).sliceContainer({
+      groupingMode: 'domainCluster',
+      containerName: 'Billing'
+    });
+    const sliceStale = new GraphIndex(makeSplitGraph(certStale)).sliceContainer({
+      groupingMode: 'domainCluster',
+      containerName: 'Billing'
+    });
+
+    const commits: ArchTimelineOverlay['commits'] = [
+      { sha: '1111aaaa', date: '2026-12-01', message: 'Touch model', units: [['Billing::Invoice', 'model']] }
+    ];
+    const makeOverlayInputs = (cert: SnapshotBindingCertificate): Array<{ name: string; input: MarkdownOverlayInput }> => [
+      {
+        name: 'blast',
+        input: {
+          kind: 'blast',
+          overlay: {
+            snapshotBinding: cert,
+            focus: [['Billing::Invoice', 'model']],
+            affected: [{ identifier: 'Billing::Invoice', type: 'service', distance: 1 }]
+          }
+        }
+      },
+      {
+        name: 'flow',
+        input: {
+          kind: 'flow',
+          overlay: {
+            entryPoint: 'Billing::InvoicesController#create',
+            snapshotBinding: cert,
+            total: 2,
+            steps: [
+              { position: 1, identifier: 'Billing::InvoicesController', type: 'controller' },
+              {
+                position: 2,
+                identifier: 'Billing::Invoice',
+                type: 'service',
+                from: ['Billing::InvoicesController', 'controller'],
+                to: ['Billing::Invoice', 'service']
+              }
+            ]
+          }
+        }
+      },
+      {
+        name: 'timeline',
+        input: {
+          kind: 'timeline',
+          overlay: { snapshotBinding: cert, commits }
+        }
+      }
+    ];
+
+    const blastA: ArchBlastOverlay = {
+      snapshotBinding: certA,
+      focus: [['Billing::Invoice', 'model']],
+      affected: [{ identifier: 'Billing::Invoice', type: 'service', distance: 1 }]
+    };
+    const blastB: ArchBlastOverlay = { ...blastA, snapshotBinding: certB };
+
+    const boundResultA = resolveBlastOverlay(sliceBillingA, blastA).binding;
+    const boundResultB = resolveBlastOverlay(sliceBillingB, blastB).binding;
+    const staleResultA = verifySnapshotBinding(sliceStale, certStale);
+    const unboundNoMatchA = resolveBlastOverlay(sliceShippingA, blastA).binding;
+    expect(boundResultA.bound).toBe(true);
+    expect(boundResultB.bound).toBe(true);
+    expect(staleResultA.bound).toBe(true);
+    expect(unboundNoMatchA.bound).toBe(false);
+    expect(unboundNoMatchA.reason).toBe('no_matching_units');
+
+    for (const { name, input } of makeOverlayInputs(certA)) {
+      // 1 assertion (single embedded cert, explicit undefined extras remain absent)
+      const mdSlice1 = toMarkdown(sliceBillingA, {
+        overlay: input,
+        overlayCertificate: undefined,
+        overlayBinding: undefined
+      });
+      expect(mdSlice1, `${name} slice 1-assertion`).toContain('Overlay binding: **Bound**');
+      expect(mdSlice1, `${name} slice 1-assertion`).toContain('runtime not checked');
+
+      const mdGraph1 = toMarkdown(graphA, {
+        overlay: input,
+        overlayCertificate: undefined,
+        overlayBinding: undefined
+      });
+      expect(mdGraph1, `${name} graph 1-assertion`).toContain('Overlay binding: **Snapshot consistent**');
+      expect(mdGraph1, `${name} graph 1-assertion`).not.toContain('Overlay binding: **Bound**');
+
+      // 2 assertions (embedded + overlayCertificate; embedded + genuine boundResultA)
+      const mdSlice2a = toMarkdown(sliceBillingA, { overlay: input, overlayCertificate: certA });
+      expect(mdSlice2a, `${name} slice 2-assertion cert`).toContain('Overlay binding: **Bound**');
+      const mdSlice2b = toMarkdown(sliceBillingA, { overlay: input, overlayBinding: boundResultA });
+      expect(mdSlice2b, `${name} slice 2-assertion binding`).toContain('Overlay binding: **Bound**');
+
+      const mdGraph2 = toMarkdown(graphA, { overlay: input, overlayBinding: boundResultA });
+      expect(mdGraph2, `${name} graph 2-assertion`).toContain('Overlay binding: **Snapshot consistent**');
+      expect(mdGraph2, `${name} graph 2-assertion`).not.toContain('Overlay binding: **Bound**');
+
+      // 3 assertions (embedded + overlayCertificate + genuine boundResultA)
+      const mdSlice3 = toMarkdown(sliceBillingA, {
+        overlay: input,
+        overlayCertificate: certA,
+        overlayBinding: boundResultA
+      });
+      expect(mdSlice3, `${name} slice 3-assertion`).toContain('Overlay binding: **Bound**');
+
+      const mdGraph3 = toMarkdown(graphA, {
+        overlay: input,
+        overlayCertificate: certA,
+        overlayBinding: boundResultA
+      });
+      expect(mdGraph3, `${name} graph 3-assertion`).toContain('Overlay binding: **Snapshot consistent**');
+      expect(mdGraph3, `${name} graph 3-assertion`).not.toContain('Overlay binding: **Bound**');
+
+      // Retained target vs slice missing target (even with genuine boundResultA)
+      const mdMissingTarget = toMarkdown(sliceShippingA, { overlay: input, overlayBinding: boundResultA });
+      expect(mdMissingTarget, `${name} slice missing target`).toContain('Overlay binding: **Unbound** (`no_matching_units`)');
+      expect(mdMissingTarget, `${name} slice missing target`).not.toContain('Overlay binding: **Bound**');
+
+      // Never upgrade an unbound input result (e.g. no_matching_units) on slice or graph
+      const mdNoUpgradeSlice = toMarkdown(sliceBillingA, { overlay: input, overlayBinding: unboundNoMatchA });
+      expect(mdNoUpgradeSlice, `${name} slice no-upgrade`).toContain('Overlay binding: **Unbound** (`no_matching_units`)');
+      expect(mdNoUpgradeSlice, `${name} slice no-upgrade`).not.toContain('Overlay binding: **Bound**');
+
+      const mdNoUpgradeGraph = toMarkdown(graphA, { overlay: input, overlayBinding: unboundNoMatchA });
+      expect(mdNoUpgradeGraph, `${name} graph no-upgrade`).toContain('Overlay binding: **Unbound** (`no_matching_units`)');
+      expect(mdNoUpgradeGraph, `${name} graph no-upgrade`).not.toContain('Snapshot consistent');
+
+      // Conflicting genuine result verified for synthetic/b must fail closed on BOTH slice and graph
+      const mdConflictSlice = toMarkdown(sliceBillingA, { overlay: input, overlayBinding: boundResultB });
+      expect(mdConflictSlice, `${name} slice conflict synthetic/b`).toContain('Overlay binding: **Unbound** (`repository_mismatch`)');
+      expect(mdConflictSlice, `${name} slice conflict synthetic/b`).not.toContain('Overlay binding: **Bound**');
+
+      const mdConflictGraph = toMarkdown(graphA, { overlay: input, overlayBinding: boundResultB });
+      expect(mdConflictGraph, `${name} graph conflict synthetic/b`).toContain('Overlay binding: **Unbound** (`repository_mismatch`)');
+      expect(mdConflictGraph, `${name} graph conflict synthetic/b`).not.toContain('Snapshot consistent');
+
+      // Stale supplied result (gen_102) must fail closed on BOTH slice and graph
+      const mdStaleSlice = toMarkdown(sliceBillingA, { overlay: input, overlayBinding: staleResultA });
+      expect(mdStaleSlice, `${name} slice stale`).toContain('Overlay binding: **Unbound** (`generation_mismatch`)');
+      expect(mdStaleSlice, `${name} slice stale`).not.toContain('Overlay binding: **Bound**');
+
+      const mdStaleGraph = toMarkdown(graphA, { overlay: input, overlayBinding: staleResultA });
+      expect(mdStaleGraph, `${name} graph stale`).toContain('Overlay binding: **Unbound** (`generation_mismatch`)');
+      expect(mdStaleGraph, `${name} graph stale`).not.toContain('Snapshot consistent');
+
+      // Explicit null extra certificate assertions must fail closed on BOTH slice and graph
+      const nullBindingCert = { ...boundResultA, overlayCertificate: null } as unknown as SnapshotBindingResult;
+      const mdNullOptCertSlice = toMarkdown(sliceBillingA, {
+        overlay: input,
+        overlayCertificate: null as unknown as SnapshotBindingCertificate
+      });
+      expect(mdNullOptCertSlice, `${name} slice null optCert`).toContain('Overlay binding: **Unbound** (`missing_overlay_certificate`)');
+      expect(mdNullOptCertSlice, `${name} slice null optCert`).not.toContain('Overlay binding: **Bound**');
+
+      const mdNullBindingCertSlice = toMarkdown(sliceBillingA, { overlay: input, overlayBinding: nullBindingCert });
+      expect(mdNullBindingCertSlice, `${name} slice null binding cert`).toContain('Overlay binding: **Unbound** (`missing_overlay_certificate`)');
+      expect(mdNullBindingCertSlice, `${name} slice null binding cert`).not.toContain('Overlay binding: **Bound**');
+
+      const mdNullBindingObjSlice = toMarkdown(sliceBillingA, {
+        overlay: input,
+        overlayBinding: null as unknown as SnapshotBindingResult
+      });
+      expect(mdNullBindingObjSlice, `${name} slice null binding obj`).toContain('Overlay binding: **Unbound** (`missing_overlay_certificate`)');
+      expect(mdNullBindingObjSlice, `${name} slice null binding obj`).not.toContain('Overlay binding: **Bound**');
+
+      const mdNullBindingCertGraph = toMarkdown(graphA, { overlay: input, overlayBinding: nullBindingCert });
+      expect(mdNullBindingCertGraph, `${name} graph null binding cert`).toContain('Overlay binding: **Unbound** (`missing_overlay_certificate`)');
+      expect(mdNullBindingCertGraph, `${name} graph null binding cert`).not.toContain('Snapshot consistent');
+
+      // Malformed extra certificate assertions (array & clean+dirtyFingerprint) must fail closed
+      const mdArrayBindingSlice = toMarkdown(sliceBillingA, {
+        overlay: input,
+        overlayBinding: { ...boundResultA, overlayCertificate: arrayCertA }
+      });
+      expect(mdArrayBindingSlice, `${name} slice array cert`).toContain('Overlay binding: **Unbound** (`incomplete_overlay_certificate`)');
+      expect(mdArrayBindingSlice, `${name} slice array cert`).not.toContain('Overlay binding: **Bound**');
+
+      const mdMalformedOptSlice = toMarkdown(sliceBillingA, { overlay: input, overlayCertificate: malformedCertA });
+      expect(mdMalformedOptSlice, `${name} slice malformed cert`).toContain('Overlay binding: **Unbound** (`incomplete_overlay_certificate`)');
+      expect(mdMalformedOptSlice, `${name} slice malformed cert`).not.toContain('Overlay binding: **Bound**');
+
+      const mdArrayBindingGraph = toMarkdown(graphA, {
+        overlay: input,
+        overlayBinding: { ...boundResultA, overlayCertificate: arrayCertA }
+      });
+      expect(mdArrayBindingGraph, `${name} graph array cert`).toContain('Overlay binding: **Unbound** (`incomplete_overlay_certificate`)');
+      expect(mdArrayBindingGraph, `${name} graph array cert`).not.toContain('Snapshot consistent');
+    }
+
+    // Bare commit array timeline positive on slice (retained vs missing target) & graph, plus conflicting extra result
+    const mdBareSliceBound = toMarkdown(sliceBillingA, {
+      overlay: { kind: 'timeline', overlay: commits, snapshotBinding: certA }
+    });
+    expect(mdBareSliceBound).toContain('Overlay binding: **Bound**');
+
+    const mdBareSliceMissing = toMarkdown(sliceShippingA, {
+      overlay: { kind: 'timeline', overlay: commits, snapshotBinding: certA }
+    });
+    expect(mdBareSliceMissing).toContain('Overlay binding: **Unbound** (`no_matching_units`)');
+    expect(mdBareSliceMissing).not.toContain('Overlay binding: **Bound**');
+
+    const mdBareGraph = toMarkdown(graphA, {
+      overlay: { kind: 'timeline', overlay: commits, snapshotBinding: certA }
+    });
+    expect(mdBareGraph).toContain('Overlay binding: **Snapshot consistent**');
+    expect(mdBareGraph).not.toContain('Overlay binding: **Bound**');
+
+    const mdBareConflict = toMarkdown(sliceBillingA, {
+      overlay: { kind: 'timeline', overlay: commits, snapshotBinding: certA },
+      overlayBinding: boundResultB
+    });
+    expect(mdBareConflict).toContain('Overlay binding: **Unbound** (`repository_mismatch`)');
+    expect(mdBareConflict).not.toContain('Overlay binding: **Bound**');
+
+    // Certificate-only paths on both slice and graph: never Bound, reconcile all supplied assertions
+    for (const [label, target] of [
+      ['slice', sliceBillingA],
+      ['graph', graphA]
+    ] as const) {
+      const mdSingleExplicit = toMarkdown(target, { overlayCertificate: certA });
+      expect(mdSingleExplicit, `${label} cert-only single explicit`).toContain('Overlay binding: **Snapshot consistent**');
+      expect(mdSingleExplicit, `${label} cert-only single explicit`).not.toContain('Overlay binding: **Bound**');
+
+      const mdDualMatching = toMarkdown(target, { overlayCertificate: certA, overlayBinding: boundResultA });
+      expect(mdDualMatching, `${label} cert-only dual matching`).toContain('Overlay binding: **Snapshot consistent**');
+      expect(mdDualMatching, `${label} cert-only dual matching`).not.toContain('Overlay binding: **Bound**');
+
+      const mdCertConflict = toMarkdown(target, { overlayCertificate: certA, overlayBinding: boundResultB });
+      expect(mdCertConflict, `${label} cert-only conflict`).toContain('Overlay binding: **Unbound** (`repository_mismatch`)');
+      expect(mdCertConflict, `${label} cert-only conflict`).not.toContain('Snapshot consistent');
+
+      const mdCertNullSibling = toMarkdown(target, {
+        overlayCertificate: certA,
+        overlayBinding: { ...boundResultA, overlayCertificate: null } as unknown as SnapshotBindingResult
+      });
+      expect(mdCertNullSibling, `${label} cert-only null sibling`).toContain('Overlay binding: **Unbound** (`missing_overlay_certificate`)');
+      expect(mdCertNullSibling, `${label} cert-only null sibling`).not.toContain('Snapshot consistent');
+
+      const mdCertArraySibling = toMarkdown(target, {
+        overlayCertificate: certA,
+        overlayBinding: { ...boundResultA, overlayCertificate: arrayCertA }
+      });
+      expect(mdCertArraySibling, `${label} cert-only array sibling`).toContain('Overlay binding: **Unbound** (`incomplete_overlay_certificate`)');
+      expect(mdCertArraySibling, `${label} cert-only array sibling`).not.toContain('Snapshot consistent');
+
+      const mdCertUnboundNoUpgrade = toMarkdown(target, {
+        overlayCertificate: certA,
+        overlayBinding: unboundNoMatchA
+      });
+      expect(mdCertUnboundNoUpgrade, `${label} cert-only unbound no-upgrade`).toContain('Overlay binding: **Unbound** (`no_matching_units`)');
+      expect(mdCertUnboundNoUpgrade, `${label} cert-only unbound no-upgrade`).not.toContain('Snapshot consistent');
+    }
+  });
+
+  it('rejects explicit null and array camel/snake sibling containers across all Woods/WoodsMap adapters while preserving matching siblings and partial flat provenance', () => {
+    const cert = makeCert({ repository: 'synthetic/a', generation: 'gen_101' });
+    const snakeCert = {
+      repository: cert.repository,
+      revision: cert.revision,
+      working_tree_state: cert.workingTreeState,
+      extraction_id: cert.extractionId,
+      generation: cert.generation,
+      artifact_id: cert.artifactId
+    };
+    const arrayCert = Object.assign([], cert) as unknown as SnapshotBindingCertificate;
+    const partialFlatProv = { repository: cert.repository, revision: cert.revision, generation: cert.generation };
+    const baseSlice = new GraphIndex(makeFixtureGraph(cert, cert.generation)).sliceContainer({
+      groupingMode: 'domainCluster',
+      containerName: 'Billing'
+    });
+    const idField = canopyNodeId('FieldStation', 'model', WOODS_MAP_ID_OPTIONS);
+    const depGraph = {
+      nodes: { FieldStation: { type: 'model', file_path: 'app/models/field_station.rb' } },
+      edges: {}
+    };
+
+    const invalidSiblings: Array<{ name: string; value: unknown }> = [
+      { name: 'explicit null', value: null },
+      { name: 'array cert', value: arrayCert }
+    ];
+
+    for (const bad of invalidSiblings) {
+      // fromWoodsExport: top-level valid + invalid snake sibling, and valid snake + invalid camel sibling
+      const expCamelBadSnake = fromWoodsExport({
+        generation: cert.generation,
+        snapshotBinding: cert,
+        snapshot_binding: bad.value as never,
+        units: [{ identifier: 'Billing::Invoice', type: 'model', domain_cluster: 'Billing' }],
+        edges: []
+      });
+      expect(verifySnapshotBinding(new GraphIndex(expCamelBadSnake).sliceFull(), cert).bound, `export camel+${bad.name}`).toBe(false);
+
+      const expBadCamelSnake = fromWoodsExport({
+        generation: cert.generation,
+        snapshotBinding: bad.value as never,
+        snapshot_binding: snakeCert,
+        units: [{ identifier: 'Billing::Invoice', type: 'model', domain_cluster: 'Billing' }],
+        edges: []
+      });
+      expect(verifySnapshotBinding(new GraphIndex(expBadCamelSnake).sliceFull(), cert).bound, `export ${bad.name}+snake`).toBe(false);
+
+      // fromWoodsPublishedGraph: top-level and manifest nested invalid siblings
+      const pubTopBad = fromWoodsPublishedGraph({
+        dependencyGraph: depGraph,
+        generation: cert.generation,
+        snapshotBinding: cert,
+        snapshot_binding: bad.value as never
+      });
+      expect(verifySnapshotBinding(new GraphIndex(pubTopBad).sliceFull(), cert).bound, `published top ${bad.name}`).toBe(false);
+
+      const pubManifestBad = fromWoodsPublishedGraph({
+        dependencyGraph: depGraph,
+        manifest: {
+          generation: cert.generation,
+          snapshotBinding: cert,
+          snapshot_binding: bad.value as never
+        }
+      });
+      expect(verifySnapshotBinding(new GraphIndex(pubManifestBad).sliceFull(), cert).bound, `published manifest ${bad.name}`).toBe(false);
+
+      // fromWoodsMapNeighbourhood: top-level and provenance nested invalid siblings
+      const nbTopBad = fromWoodsMapNeighbourhood({
+        schema_version: 1,
+        snapshotBinding: cert,
+        snapshot_binding: bad.value as never,
+        query: { centre: 'FieldStation', type: 'model' },
+        provenance: { generation: cert.generation },
+        elements: {
+          nodes: [{ data: { id: idField, identifier: 'FieldStation', type: 'model' } }],
+          edges: []
+        }
+      });
+      expect(verifySnapshotBinding(nbTopBad, cert).bound, `neighbourhood top ${bad.name}`).toBe(false);
+
+      const nbProvBad = fromWoodsMapNeighbourhood({
+        schema_version: 1,
+        query: { centre: 'FieldStation', type: 'model' },
+        provenance: {
+          generation: cert.generation,
+          snapshotBinding: cert,
+          snapshot_binding: bad.value as never
+        },
+        elements: {
+          nodes: [{ data: { id: idField, identifier: 'FieldStation', type: 'model' } }],
+          edges: []
+        }
+      });
+      expect(verifySnapshotBinding(nbProvBad, cert).bound, `neighbourhood prov ${bad.name}`).toBe(false);
+
+      // Overlay adapters (Flow, Blast, Timeline): top-level and provenance nested invalid siblings
+      const flowBad = fromWoodsMapFlowOverlay({
+        entry_point: 'Billing::InvoicesController#create',
+        snapshotBinding: cert,
+        snapshot_binding: bad.value as never,
+        steps: [{ position: 1, identifier: 'Billing::Invoice', type: 'model' }]
+      });
+      expect(resolveFlowOverlay(baseSlice, flowBad).binding.bound, `flow top ${bad.name}`).toBe(false);
+
+      const flowProvBad = fromWoodsMapFlowOverlay({
+        entry_point: 'Billing::InvoicesController#create',
+        snapshotBinding: cert,
+        provenance: { snapshot_binding: bad.value as never },
+        steps: [{ position: 1, identifier: 'Billing::Invoice', type: 'model' }]
+      });
+      expect(resolveFlowOverlay(baseSlice, flowProvBad).binding.bound, `flow prov ${bad.name}`).toBe(false);
+
+      const blastBad = fromWoodsMapBlastOverlay({
+        snapshotBinding: cert,
+        snapshot_binding: bad.value as never,
+        focus: [['Billing::Invoice', 'model']],
+        affected: []
+      });
+      expect(resolveBlastOverlay(baseSlice, blastBad).binding.bound, `blast top ${bad.name}`).toBe(false);
+
+      const timelineBad = fromWoodsMapTimelineOverlay({
+        snapshotBinding: cert,
+        snapshot_binding: bad.value as never,
+        commits: [{ sha: '1111aaaa', date: '2026-12-01', message: 'touch', units: [['Billing::Invoice', 'model']] }]
+      });
+      expect(resolveTimelineWindow(baseSlice, timelineBad, 0, 0).binding.bound, `timeline top ${bad.name}`).toBe(false);
+    }
+
+    // Positives: matching camel/snake siblings, explicit undefined sibling, and legitimate partial flat provenance
+    const nbMatchingAndPartial = fromWoodsMapNeighbourhood({
+      schema_version: 1,
+      snapshotBinding: cert,
+      snapshot_binding: snakeCert,
+      query: { centre: 'FieldStation', type: 'model' },
+      provenance: { ...partialFlatProv },
+      elements: {
+        nodes: [{ data: { id: idField, identifier: 'FieldStation', type: 'model' } }],
+        edges: []
+      }
+    });
+    expect(verifySnapshotBinding(nbMatchingAndPartial, cert).bound).toBe(true);
+
+    const flowMatchingAndPartial = fromWoodsMapFlowOverlay({
+      entry_point: 'Billing::InvoicesController#create',
+      snapshotBinding: cert,
+      snapshot_binding: undefined,
+      provenance: partialFlatProv,
+      steps: [{ position: 1, identifier: 'Billing::Invoice', type: 'model' }]
+    });
+    expect(resolveFlowOverlay(baseSlice, flowMatchingAndPartial).binding.bound).toBe(true);
+
+    const timelineMatchingAndPartial = fromWoodsMapTimelineOverlay({
+      snapshotBinding: cert,
+      snapshot_binding: snakeCert,
+      provenance: partialFlatProv,
+      commits: [{ sha: '1111aaaa', date: '2026-12-01', message: 'touch', units: [['Billing::Invoice', 'model']] }]
+    });
+    expect(resolveTimelineWindow(baseSlice, timelineMatchingAndPartial, 0, 0).binding.bound).toBe(true);
+
+    const pubNullManifestWithCert = fromWoodsPublishedGraph({
+      dependencyGraph: depGraph,
+      generation: cert.generation,
+      manifest: null,
+      snapshotBinding: cert,
+      provenance: partialFlatProv
+    });
+    expect(verifySnapshotBinding(new GraphIndex(pubNullManifestWithCert).sliceFull(), cert).bound).toBe(true);
   });
 });

@@ -19,6 +19,7 @@ import type {
   SliceEdge,
   SliceNode,
   SliceNodeFacets,
+  SnapshotBindingCertificate,
   UnloadedStub
 } from './types.ts';
 
@@ -357,8 +358,40 @@ export class GraphIndex {
     return node.memberships?.[mode] || UNASSIGNED_GROUP;
   }
 
+  private cloneSnapshotBinding(raw: SnapshotBindingCertificate): SnapshotBindingCertificate {
+    if (typeof raw !== 'object' || raw === null) {
+      return raw;
+    }
+    if (Array.isArray(raw)) {
+      return [...raw] as unknown as SnapshotBindingCertificate;
+    }
+    const copy: Record<string, unknown> = {};
+    const keys = [
+      'repository',
+      'revision',
+      'workingTreeState',
+      'dirtyFingerprint',
+      'extractionId',
+      'generation',
+      'artifactId'
+    ] as const;
+    const src = raw as unknown as Record<string, unknown>;
+    for (const k of keys) {
+      if (Object.hasOwn(src, k) && src[k] !== undefined) {
+        const val = src[k];
+        copy[k] = Array.isArray(val)
+          ? [...val]
+          : typeof val === 'object' && val !== null
+            ? { ...(val as Record<string, unknown>) }
+            : val;
+      }
+    }
+    return copy as unknown as SnapshotBindingCertificate;
+  }
+
   private sliceProvenance(): Pick<ArchSliceV1, 'snapshotBinding'> {
-    return this.graph.meta?.snapshotBinding ? { snapshotBinding: this.graph.meta.snapshotBinding } : {};
+    const raw = this.graph.meta?.snapshotBinding;
+    return raw !== undefined ? { snapshotBinding: this.cloneSnapshotBinding(raw) } : {};
   }
 
   sliceOverview(opts: OverviewOptions = {}): ArchSliceV1 {

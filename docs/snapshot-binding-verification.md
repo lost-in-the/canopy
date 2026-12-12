@@ -1,47 +1,67 @@
 # Snapshot binding: verification and visible states
 
-WDS-270 implements fail-closed binding of external Blast, Flow and Timeline overlays.
-This is static provenance consistency and exact typed identity matching, not authenticated attestation or runtime verification.
+WDS-270 implements fail-closed external Blast, Flow and Timeline overlays.
+This is static snapshot consistency and exact typed attachment, not authenticated attestation or runtime verification.
 
-## Source and verification
+## Post-review revision
 
-- Base: `5a3908877167a5b8d313479675b9ae09e1e4f40b`; branch: `feat/snapshot-binding-certificate`.
-- Source is an uncommitted candidate pending owner signing/push, not a released package.
-- Independently executed: typecheck, lint/CSP (zero violations), link check (zero broken), build, all 52 tests.
-- Independent original behavior regression: three assertions fail on unchanged base and all three pass on candidate.
-- Independent adapter regression: four assertions failed before round-two corrections and all four pass after rebuilding.
-- Final native Chromium E2E after round-two corrections: all strict-CSP / Trusted Types gates passed; portal console errors and portal CSP/TT violations both zero; intentional worker-blocking fallback verified.
-- Independent read-only review inspected core corrections and final adapter changes; no remaining blocker found within reviewed scope.
-- Final adapter SHA-256: `b6cac02bd36dbdd795a2b6078eace92772e57ba88e4f02165b0f676d7ea0abf7`.
-- Final regression-test SHA-256: `0d2b8d4348807713fda33975ce5f0589eeb8d5b59ab796e1646e0f8c9a9288e8`.
+Base `5a3908877167a5b8d313479675b9ae09e1e4f40b`; feature branch `feat/snapshot-binding-certificate`, PR #4.
+Owner authorized handling feedback and requesting review again after the earlier bounded hold.
+This revision reconciles every supplied certificate assertion across graph, slice and certificate-only exports.
+It rejects explicit null/array/invalid sibling certificates in all six adapters without erasing legitimate partial flat provenance.
+A concrete slice export resolves attachment on the exported slice; certificate-only and graph exports never claim attachment Bound.
+Earlier fixes include certificate-copy isolation, typed identity validation and coherent Timeline/Flow controls.
 
-## Actual component screenshots
+Parent-executed checks:
+- Typecheck, lint/CSP, link check and production build pass; all **58 tests** pass.
+- New independent desired-contract matrix: **134/134 pass**.
+- Additional independent source-and-bundle matrix: **746/746 pass**, rerun by parent.
+- Real Chromium component acceptance: **18/18 pass**, zero page/console/CSP errors.
+- Full strict-CSP/Trusted Types E2E passes, including intentional worker-blocking fallback and headless exports.
+- Original three uncertified-overlay and four adapter regressions pass.
+- Fresh read-only review found no remaining scoped production blocker.
 
-The images show the existing `<canopy-map>` component with a deliberately separate **synthetic five-unit fixture**.
-They are not evidence of a real application's extraction provenance.
-The real Thicket fixture is not retrofitted with invented source certificates.
+The older 86-case external oracle reports83passes/3reason-precedence failures.
+Those three expect `no_matching_units` even when a conflicting cached certificate is also supplied.
+The required all-assertions-first contract correctly returns Unbound `repository_mismatch` instead.
+Independent review reproduced this distinction with genuine matching, conflicting and stale results and their clones.
+Matching certificates on a slice without the unit still return `no_matching_units`.
+The old oracle was retained unchanged; its failure is not hidden or described as86green cases.
 
-All eight captures use native Chromium 158.0.8127.107, DPR 1, height 1000 CSS pixels and loaded fonts.
-PNG header dimensions match their CSS viewports.
-The capture checks saw zero console/page errors, and unbound state retained zero focus/dimmed marks.
-Representative captures were visually inspected at all four widths; the new status text remains readable.
-The mobile graph is pannable and does not imply every graph card fits simultaneously.
-No separate axe audit was executed by the capture helper; do not describe the images as axe certification.
+Runtime source SHA256 at capture:
+- Exporter: `91827867ecf21a91da8f092bc82203ba1dc744b96cc9eba3cc7f36627129d67f`.
+- Adapter: `bac57e032a532fa7e9639252ddebe919e5ec53fb7b3b513562fe1d60f9c33035`.
+- Component: `b5dcf01d39e177204f23c41cac7eb451f4f6c1f684da20a340448c49c39bacb4`.
+- Focused tests: `06959728745efd2da2320d382ca242022f1db4f2922ac25d865c39623f0cb94a`.
 
-- Bound: [1440](images/synthetic-bound-1440.png), [960](images/synthetic-bound-960.png), [640](images/synthetic-bound-640.png), [390](images/synthetic-bound-390.png).
-- Unbound: [1440](images/synthetic-unbound-1440.png), [960](images/synthetic-unbound-960.png), [640](images/synthetic-unbound-640.png), [390](images/synthetic-unbound-390.png).
+## Real component screenshots — explicitly synthetic inputs
 
-![Synthetic fixture with static bound overlay](images/synthetic-bound-1440.png)
+These are actual `<canopy-map>` renders, not mocked boards or evidence of real application provenance.
+The Blast demo uses a separate five-unit synthetic fixture; the Timeline capture uses two synthetic units and commits.
+The real Thicket fixture is never retrofitted with invented certificates.
+All viewports are native DPR1,1000px high, after fonts load; PNG dimensions are verified.
+Representative captures were visually inspected at all four widths.
+Mobile canvas panning and horizontally scrollable raw Markdown do not imply all graph cards or long source lines fit at once.
 
-![Synthetic fixture rejecting stale source state](images/synthetic-unbound-390.png)
+- Refreshed Blast Bound: [1440](images/synthetic-bound-1440.png), [960](images/synthetic-bound-960.png), [640](images/synthetic-bound-640.png), [390](images/synthetic-bound-390.png).
+- Refreshed Blast Unbound: [1440](images/synthetic-unbound-1440.png), [960](images/synthetic-unbound-960.png), [640](images/synthetic-unbound-640.png), [390](images/synthetic-unbound-390.png).
+- Timeline Bound with open export: [1440](images/synthetic-timeline-bound-1440.png), [960](images/synthetic-timeline-bound-960.png), [640](images/synthetic-timeline-bound-640.png), [390](images/synthetic-timeline-bound-390.png).
+- Timeline keyboard-scrubbed to absent unit, Unbound with refreshed export: [1440](images/synthetic-timeline-unmatched-1440.png), [960](images/synthetic-timeline-unmatched-960.png), [640](images/synthetic-timeline-unmatched-640.png), [390](images/synthetic-timeline-unmatched-390.png).
+- [Timeline PNG hashes, bundle hash and actual binding/export/focus receipts](images/timeline-feedback-evidence.json).
 
-## Compatibility and remaining gate
+Actual End-key range interactions retain focus on the replacement slider after commit.
+The unmatched window has zero Timeline highlights and copyable Markdown reports `no_matching_units`.
+Capture assertions report zero page/console/CSP errors; Blast Unbound has zero focus/dim marks.
+A capture-fixture header initially lacked UTF8 metadata; it was corrected and all Timeline captures rerun.
+No separate axe audit is claimed for these Canopy captures.
 
-Legacy graphs remain explorable without a certificate, but external overlays remain unbound without complete matching evidence.
-Woods Map emitters that lack the new certificate fields are not certified by this Canopy-only change.
-Derived/proposed graphs do not inherit the extracted graph's certificate.
-Missing, invalid or contradictory evidence is never repaired into a positive binding.
-Runtime is explicitly “Not checked.”
+## Remaining review and publication gates
 
-Owner signing, authorized push/PR creation, hosted CI, merge and publication are separate gates.
-No release, tag or package publication is authorized by these checks.
+Legacy graphs remain explorable but external overlays need complete matching evidence.
+Derived/proposed graphs do not inherit extraction certificates.
+Woods Map emitters without certificates are not certified by this Canopy-only change.
+Missing, invalid or contradictory evidence never becomes positive binding; runtime remains Not checked.
+The optional full-JSON-schema-validator test nit is deferred: no new dependency was added, and existing dialect2020-12 tests remain.
+This is not a claim that the hand-written test helper substitutes for a complete consumer-schema conformance suite.
+New exact-head hosted CI and formal re-review are separate gates after signed feature push.
+Merge, main push, tags, releases, package or advisory publication remain owner-controlled.
