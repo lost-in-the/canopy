@@ -9,17 +9,40 @@ import type {
   ArchNode,
   ArchSliceV1,
   ArchTimelineCommit,
+  ArchTimelineOverlay,
   DataProvider,
   GroupingMode,
   PathResult,
   SliceEdge,
   SliceNode,
+  SnapshotBindingCertificate,
   TypedUnitRef,
-  UnloadedStub
+  UnloadedStub,
+  WorkingTreeState
 } from '../types.ts';
+import { validateSnapshotBindingCertificate } from '../validate.ts';
 
 /** Rails ActiveSupport `to_json` escapes `<`, `>`, `&`, U+2028, U+2029 by default. */
 export const WOODS_MAP_ID_OPTIONS: IdEncodingOptions = { escapeHtmlEntities: true };
+
+export interface WoodsMapSnapshotBindingPayload {
+  repository?: string | null;
+  repo?: string | null;
+  revision?: string | null;
+  git_sha?: string | null;
+  working_tree_state?: string | null;
+  workingTreeState?: string | null;
+  dirty?: boolean | null;
+  dirty_fingerprint?: string | null;
+  dirtyFingerprint?: string | null;
+  extraction_id?: string | null;
+  extractionId?: string | null;
+  build_id?: string | null;
+  generation?: string | number | null;
+  artifact_id?: string | null;
+  artifactId?: string | null;
+  [key: string]: unknown;
+}
 
 export interface WoodsMapBoundaryEntry {
   node_id: string;
@@ -29,6 +52,8 @@ export interface WoodsMapBoundaryEntry {
 
 export interface WoodsMapNeighbourhoodPayload {
   schema_version: number;
+  snapshot_binding?: WoodsMapSnapshotBindingPayload | null;
+  snapshotBinding?: SnapshotBindingCertificate | null;
   query: {
     centre: string;
     type: string;
@@ -44,6 +69,8 @@ export interface WoodsMapNeighbourhoodPayload {
     extracted_at?: string;
     git_sha?: string | null;
     git_branch?: string | null;
+    snapshot_binding?: WoodsMapSnapshotBindingPayload | null;
+    snapshotBinding?: SnapshotBindingCertificate | null;
     [key: string]: unknown;
   };
   elements: {
@@ -163,6 +190,15 @@ export interface WoodsPublishedManifest {
   extracted_at?: string;
   git_sha?: string | null;
   git_branch?: string | null;
+  repository?: string | null;
+  working_tree_state?: string | null;
+  dirty?: boolean | null;
+  dirty_fingerprint?: string | null;
+  extraction_id?: string | null;
+  build_id?: string | null;
+  artifact_id?: string | null;
+  snapshot_binding?: WoodsMapSnapshotBindingPayload | null;
+  snapshotBinding?: SnapshotBindingCertificate | null;
   rails_version?: string | null;
   ruby_version?: string | null;
   woods_version?: string | null;
@@ -171,8 +207,299 @@ export interface WoodsPublishedManifest {
 
 function normalizeGeneration(raw: unknown): string | null {
   if (typeof raw === 'number' && Number.isFinite(raw)) return String(raw);
-  if (typeof raw === 'string' && raw.trim().length > 0) return raw.trim();
+  if (typeof raw === 'string' && raw.trim().length > 0) return raw;
   return null;
+}
+
+function resolveExactAlias(values: unknown[]): { value: string; conflict: boolean; provided: boolean } {
+  const present = values.filter((v) => v !== undefined && v !== null);
+  if (present.length === 0) return { value: '', conflict: false, provided: false };
+  const first = present[0];
+  if (typeof first !== 'string' || first.trim().length === 0) {
+    return { value: '', conflict: true, provided: true };
+  }
+  for (let i = 1; i < present.length; i++) {
+    if (present[i] !== first) {
+      return { value: '', conflict: true, provided: true };
+    }
+  }
+  return { value: first, conflict: false, provided: true };
+}
+
+function invalidSnapshotBinding(): SnapshotBindingCertificate {
+  return {
+    repository: '',
+    revision: '',
+    workingTreeState: '' as WorkingTreeState,
+    extractionId: '',
+    generation: '',
+    artifactId: ''
+  };
+}
+
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === 'object' && raw !== null && !Array.isArray(raw);
+}
+
+function hasExplicitBindingField(src: WoodsMapSnapshotBindingPayload): boolean {
+  return (
+    src.repository !== undefined ||
+    src.repo !== undefined ||
+    src.revision !== undefined ||
+    src.working_tree_state !== undefined ||
+    src.workingTreeState !== undefined ||
+    src.dirty !== undefined ||
+    src.dirty_fingerprint !== undefined ||
+    src.dirtyFingerprint !== undefined ||
+    src.extraction_id !== undefined ||
+    src.extractionId !== undefined ||
+    src.build_id !== undefined ||
+    src.artifact_id !== undefined ||
+    src.artifactId !== undefined
+  );
+}
+
+function resolveWorkingTreeState(
+  src: WoodsMapSnapshotBindingPayload
+): { value: WorkingTreeState; conflict: boolean; provided: boolean } {
+  const stateCandidates: unknown[] = [];
+  if (src.workingTreeState !== undefined && src.workingTreeState !== null) {
+    stateCandidates.push(src.workingTreeState);
+  }
+  if (src.working_tree_state !== undefined && src.working_tree_state !== null) {
+    stateCandidates.push(src.working_tree_state);
+  }
+  if (src.dirty !== undefined && src.dirty !== null) {
+    stateCandidates.push(typeof src.dirty === 'boolean' ? (src.dirty ? 'dirty' : 'clean') : '');
+  }
+  if (stateCandidates.length === 0) {
+    return { value: '' as WorkingTreeState, conflict: false, provided: false };
+  }
+  const firstState = stateCandidates[0];
+  const allMatch =
+    (firstState === 'clean' || firstState === 'dirty') &&
+    stateCandidates.every((candidate) => candidate === firstState);
+  if (!allMatch) {
+    return { value: '' as WorkingTreeState, conflict: true, provided: true };
+  }
+  return { value: firstState, conflict: false, provided: true };
+}
+
+function certificatesEqual(a: SnapshotBindingCertificate, b: SnapshotBindingCertificate): boolean {
+  return (
+    a.repository === b.repository &&
+    a.revision === b.revision &&
+    a.workingTreeState === b.workingTreeState &&
+    a.dirtyFingerprint === b.dirtyFingerprint &&
+    a.extractionId === b.extractionId &&
+    a.generation === b.generation &&
+    a.artifactId === b.artifactId
+  );
+}
+
+function resolveUnambiguousGeneration(values: unknown[]): { value: string | null; conflict: boolean } {
+  let resolved: string | null = null;
+  for (const raw of values) {
+    if (raw === undefined) continue;
+    const norm = normalizeGeneration(raw);
+    if (norm === null) return { value: null, conflict: true };
+    if (resolved === null) {
+      resolved = norm;
+    } else if (resolved !== norm) {
+      return { value: null, conflict: true };
+    }
+  }
+  return { value: resolved, conflict: false };
+}
+
+function wrapperContradictsCertificate(
+  w: WoodsMapSnapshotBindingPayload,
+  cert: SnapshotBindingCertificate
+): boolean {
+  if ((w.repository !== undefined && w.repository !== null) || (w.repo !== undefined && w.repo !== null)) {
+    const r = resolveExactAlias([w.repository, w.repo]);
+    if (r.conflict || r.value !== cert.repository) return true;
+  }
+  if ((w.revision !== undefined && w.revision !== null) || (w.git_sha !== undefined && w.git_sha !== null)) {
+    const r = resolveExactAlias([w.revision, w.git_sha]);
+    if (r.conflict || r.value !== cert.revision) return true;
+  }
+  if (
+    (w.extractionId !== undefined && w.extractionId !== null) ||
+    (w.extraction_id !== undefined && w.extraction_id !== null) ||
+    (w.build_id !== undefined && w.build_id !== null)
+  ) {
+    const r = resolveExactAlias([w.extractionId, w.extraction_id, w.build_id]);
+    if (r.conflict || r.value !== cert.extractionId) return true;
+  }
+  if ((w.artifactId !== undefined && w.artifactId !== null) || (w.artifact_id !== undefined && w.artifact_id !== null)) {
+    const r = resolveExactAlias([w.artifactId, w.artifact_id]);
+    if (r.conflict || r.value !== cert.artifactId) return true;
+  }
+  if (
+    (w.dirtyFingerprint !== undefined && w.dirtyFingerprint !== null) ||
+    (w.dirty_fingerprint !== undefined && w.dirty_fingerprint !== null)
+  ) {
+    const r = resolveExactAlias([w.dirtyFingerprint, w.dirty_fingerprint]);
+    if (r.conflict || r.value !== cert.dirtyFingerprint) return true;
+  }
+  const state = resolveWorkingTreeState(w);
+  if (state.provided && (state.conflict || state.value !== cert.workingTreeState)) {
+    return true;
+  }
+  if (w.generation !== undefined) {
+    const wGen = normalizeGeneration(w.generation);
+    if (wGen === null || wGen !== cert.generation) return true;
+  }
+  return false;
+}
+
+/**
+ * Normalizes a Woods/WoodsMap snake_case or camelCase snapshot provenance payload into a
+ * `SnapshotBindingCertificate` shape without ever accepting caller-supplied `verified: true`.
+ * Fails closed on contradictory alias values (e.g. `workingTreeState: "clean"` + `dirty: true`)
+ * and never repairs an explicitly supplied invalid `generation` using `fallbackGeneration`.
+ * Returns `undefined` only when no binding fields are present at all (legacy payloads).
+ */
+export function normalizeSnapshotBindingPayload(
+  raw: WoodsMapSnapshotBindingPayload | SnapshotBindingCertificate | null | undefined,
+  fallbackGeneration?: string | null
+): SnapshotBindingCertificate | undefined {
+  if (!isPlainRecord(raw)) return undefined;
+  const src = raw as WoodsMapSnapshotBindingPayload;
+  if (!hasExplicitBindingField(src)) return undefined;
+
+  const repo = resolveExactAlias([src.repository, src.repo]);
+  const rev = resolveExactAlias([src.revision, src.git_sha]);
+  const extraction = resolveExactAlias([src.extractionId, src.extraction_id, src.build_id]);
+  const artifact = resolveExactAlias([src.artifactId, src.artifact_id]);
+  const dirtyFp = resolveExactAlias([src.dirtyFingerprint, src.dirty_fingerprint]);
+  const state = resolveWorkingTreeState(src);
+  const hasExplicitGeneration = src.generation !== undefined;
+  const generation = hasExplicitGeneration
+    ? (normalizeGeneration(src.generation) ?? '')
+    : (normalizeGeneration(fallbackGeneration) ?? '');
+
+  return {
+    repository: repo.conflict ? '' : repo.value,
+    revision: rev.conflict ? '' : rev.value,
+    workingTreeState: state.conflict ? ('' as WorkingTreeState) : state.value,
+    ...(dirtyFp.provided ? { dirtyFingerprint: dirtyFp.conflict ? '' : dirtyFp.value } : {}),
+    extractionId: extraction.conflict ? '' : extraction.value,
+    generation,
+    artifactId: artifact.conflict ? '' : artifact.value
+  };
+}
+
+/**
+ * Reconciles all supplied snapshot binding evidence containers (explicit adapter argument,
+ * `snapshotBinding`, `snapshot_binding`, and `provenance` / `manifest` wrappers).
+ * Fails closed on any container/wrapper contradiction or invalid explicit container, while
+ * preserving `undefined` for legacy payloads with no concrete binding evidence.
+ */
+function reconcileSnapshotBindings(opts: {
+  explicit?: unknown[];
+  wrappers?: unknown[];
+  enclosingGenerations?: unknown[];
+}): SnapshotBindingCertificate | undefined {
+  const explicitContainers: WoodsMapSnapshotBindingPayload[] = [];
+  const wrapperRecords: Array<{ wrapper: WoodsMapSnapshotBindingPayload; hasNested: boolean }> = [];
+  const activeWrappers: WoodsMapSnapshotBindingPayload[] = [];
+  const genCandidates: unknown[] = [...(opts.enclosingGenerations ?? [])];
+  let hasInvalidContainer = false;
+
+  for (const item of opts.explicit ?? []) {
+    if (item === undefined) continue;
+    if (!isPlainRecord(item)) {
+      hasInvalidContainer = true;
+      continue;
+    }
+    explicitContainers.push(item as WoodsMapSnapshotBindingPayload);
+  }
+
+  for (const wrapper of opts.wrappers ?? []) {
+    if (wrapper === undefined || wrapper === null) continue;
+    if (!isPlainRecord(wrapper)) {
+      hasInvalidContainer = true;
+      continue;
+    }
+    const w = wrapper as WoodsMapSnapshotBindingPayload;
+    if (w.generation !== undefined) {
+      genCandidates.push(w.generation);
+    }
+    const nestedCamel = w.snapshotBinding;
+    const nestedSnake = w.snapshot_binding;
+    const hasNested = nestedCamel !== undefined || nestedSnake !== undefined;
+
+    if (nestedCamel !== undefined) {
+      if (!isPlainRecord(nestedCamel)) hasInvalidContainer = true;
+      else explicitContainers.push(nestedCamel as WoodsMapSnapshotBindingPayload);
+    }
+    if (nestedSnake !== undefined) {
+      if (!isPlainRecord(nestedSnake)) hasInvalidContainer = true;
+      else explicitContainers.push(nestedSnake as WoodsMapSnapshotBindingPayload);
+    }
+
+    wrapperRecords.push({ wrapper: w, hasNested });
+  }
+
+  if (hasInvalidContainer) return invalidSnapshotBinding();
+
+  if (explicitContainers.length > 0) {
+    const enclosingGen = resolveUnambiguousGeneration(genCandidates);
+    if (enclosingGen.conflict) return invalidSnapshotBinding();
+
+    let canonical: SnapshotBindingCertificate | null = null;
+    for (const container of explicitContainers) {
+      const normalized = normalizeSnapshotBindingPayload(container, enclosingGen.value);
+      if (!normalized) return invalidSnapshotBinding();
+      if (canonical === null) {
+        canonical = normalized;
+      } else if (!certificatesEqual(canonical, normalized)) {
+        return invalidSnapshotBinding();
+      }
+    }
+
+    if (!canonical) return invalidSnapshotBinding();
+    for (const rec of wrapperRecords) {
+      if (wrapperContradictsCertificate(rec.wrapper, canonical)) {
+        return invalidSnapshotBinding();
+      }
+    }
+    return canonical;
+  }
+
+  const hasAnyFlatBindingEvidence = wrapperRecords.some(
+    (rec) => !rec.hasNested && hasExplicitBindingField(rec.wrapper)
+  );
+  if (!hasAnyFlatBindingEvidence) return undefined;
+
+  const enclosingGen = resolveUnambiguousGeneration(genCandidates);
+  if (enclosingGen.conflict) return invalidSnapshotBinding();
+
+  let canonical: SnapshotBindingCertificate | null = null;
+  for (const rec of wrapperRecords) {
+    const normalized = !rec.hasNested
+      ? normalizeSnapshotBindingPayload(rec.wrapper, enclosingGen.value)
+      : undefined;
+    if (normalized && validateSnapshotBindingCertificate(normalized).valid) {
+      if (canonical === null) {
+        canonical = normalized;
+      } else if (!certificatesEqual(canonical, normalized)) {
+        return invalidSnapshotBinding();
+      }
+    } else {
+      activeWrappers.push(rec.wrapper);
+    }
+  }
+
+  if (!canonical) return invalidSnapshotBinding();
+  for (const w of activeWrappers) {
+    if (wrapperContradictsCertificate(w, canonical)) {
+      return invalidSnapshotBinding();
+    }
+  }
+  return canonical;
 }
 
 function indexBoundaries(
@@ -320,10 +647,17 @@ export function fromWoodsMapNeighbourhood(
     };
   });
 
+  const snapshotBinding = reconcileSnapshotBindings({
+    explicit: [payload.snapshotBinding, payload.snapshot_binding],
+    wrappers: [payload.provenance],
+    enclosingGenerations: [generation]
+  });
+
   const trunc = payload.truncation;
   return {
     schemaVersion: 'arch.slice.v1',
     generation,
+    ...(snapshotBinding ? { snapshotBinding } : {}),
     viewKind: 'neighborhood',
     groupingMode: 'package',
     focusNodeId: matchedFocus?.id ?? computedFocusId,
@@ -358,11 +692,21 @@ export function fromWoodsPublishedGraph(input: {
   title?: string;
   excludeTypes?: string[];
   idOptions?: IdEncodingOptions;
+  snapshotBinding?: SnapshotBindingCertificate;
+  snapshot_binding?: WoodsMapSnapshotBindingPayload | null;
+  provenance?: WoodsMapSnapshotBindingPayload | null;
 }): ArchGraphV1 {
   const idOpts = input.idOptions ?? WOODS_MAP_ID_OPTIONS;
+  const manifestBinding = reconcileSnapshotBindings({
+    explicit: [input.snapshotBinding, input.snapshot_binding],
+    wrappers: [input.manifest, input.provenance],
+    enclosingGenerations: [input.generation]
+  });
   const generation =
     normalizeGeneration(input.generation) ??
     normalizeGeneration(input.manifest?.generation) ??
+    normalizeGeneration(input.provenance?.generation) ??
+    normalizeGeneration(manifestBinding?.generation) ??
     normalizeGeneration(input.manifest?.extracted_at) ??
     'gen_0';
 
@@ -393,7 +737,7 @@ export function fromWoodsPublishedGraph(input: {
     const type = meta.type || 'unit';
     if (excluded.has(type)) return;
     if (!primaryTypeOf.has(identifier)) primaryTypeOf.set(identifier, type);
-    const key = `${type}\0${identifier}`;
+    const key = JSON.stringify([type, identifier]);
     if (keyToNodeId.has(key)) return;
     const id = canopyNodeId(identifier, type, idOpts);
     keyToNodeId.set(key, id);
@@ -429,11 +773,11 @@ export function fromWoodsPublishedGraph(input: {
     fromType: string,
     raw: { target: string; via: string; type?: string | null; through?: string | null; cross_database?: boolean | null }
   ) => {
-    const srcId = keyToNodeId.get(`${fromType}\0${fromIdent}`);
+    const srcId = keyToNodeId.get(JSON.stringify([fromType, fromIdent]));
     if (!srcId) return;
     const toType = raw.type || primaryTypeOf.get(raw.target);
     if (!toType) return;
-    const tgtId = keyToNodeId.get(`${toType}\0${raw.target}`);
+    const tgtId = keyToNodeId.get(JSON.stringify([toType, raw.target]));
     if (!tgtId) return;
     const via = raw.via || 'reference';
     const eid = canopyEdgeId([fromIdent, fromType], via, [raw.target, toType], idOpts);
@@ -466,7 +810,8 @@ export function fromWoodsPublishedGraph(input: {
       title: input.title ?? 'Woods Architecture Index',
       source: 'woods',
       generatedAt: input.manifest?.extracted_at,
-      totalUnits: nodeMap.size
+      totalUnits: nodeMap.size,
+      ...(manifestBinding ? { snapshotBinding: manifestBinding } : {})
     },
     nodes: [...nodeMap.values()],
     edges: [...edgeMap.values()]
@@ -482,6 +827,9 @@ export function fromWoodsExport(input: {
   title?: string;
   generatedAt?: string;
   idOptions?: IdEncodingOptions;
+  snapshotBinding?: SnapshotBindingCertificate;
+  snapshot_binding?: WoodsMapSnapshotBindingPayload | null;
+  provenance?: WoodsMapSnapshotBindingPayload | null;
   units: Array<{
     identifier: string;
     type: string;
@@ -504,13 +852,14 @@ export function fromWoodsExport(input: {
     evidence?: 'static' | 'inferred' | 'runtime' | 'declared';
   }>;
 }): ArchGraphV1 {
+  const idOpts = input.idOptions ?? WOODS_MAP_ID_OPTIONS;
   const nodeMap = new Map<string, ArchNode>();
   const keyToNodeId = new Map<string, string>();
 
   for (const u of input.units) {
-    const key = `${u.type}\0${u.identifier}`;
+    const key = JSON.stringify([u.type, u.identifier]);
     if (keyToNodeId.has(key)) continue;
-    const id = canopyNodeId(u.identifier, u.type, input.idOptions);
+    const id = canopyNodeId(u.identifier, u.type, idOpts);
     keyToNodeId.set(key, id);
     nodeMap.set(id, {
       id,
@@ -534,10 +883,10 @@ export function fromWoodsExport(input: {
 
   const edgeMap = new Map<string, ArchEdge>();
   for (const e of input.edges) {
-    const source = keyToNodeId.get(`${e.from_type}\0${e.from}`);
-    const target = keyToNodeId.get(`${e.to_type}\0${e.to}`);
+    const source = keyToNodeId.get(JSON.stringify([e.from_type, e.from]));
+    const target = keyToNodeId.get(JSON.stringify([e.to_type, e.to]));
     if (!source || !target) continue;
-    const id = canopyEdgeId([e.from, e.from_type], e.via, [e.to, e.to_type], input.idOptions);
+    const id = canopyEdgeId([e.from, e.from_type], e.via, [e.to, e.to_type], idOpts);
     if (edgeMap.has(id)) continue;
     edgeMap.set(id, {
       id,
@@ -549,6 +898,12 @@ export function fromWoodsExport(input: {
     });
   }
 
+  const snapshotBinding = reconcileSnapshotBindings({
+    explicit: [input.snapshotBinding, input.snapshot_binding],
+    wrappers: [input.provenance],
+    enclosingGenerations: [input.generation]
+  });
+
   return {
     schemaVersion: 'arch.graph.v1',
     generation: input.generation,
@@ -557,7 +912,8 @@ export function fromWoodsExport(input: {
       title: input.title,
       source: 'woods',
       generatedAt: input.generatedAt,
-      totalUnits: nodeMap.size
+      totalUnits: nodeMap.size,
+      ...(snapshotBinding ? { snapshotBinding } : {})
     },
     nodes: [...nodeMap.values()],
     edges: [...edgeMap.values()]
@@ -777,8 +1133,12 @@ export interface WoodsMapFlowOverlayPayload {
   route?: string | null;
   total?: number;
   truncated?: boolean;
+  snapshot_binding?: WoodsMapSnapshotBindingPayload | null;
+  snapshotBinding?: SnapshotBindingCertificate | null;
+  provenance?: WoodsMapSnapshotBindingPayload | null;
   steps?: Array<{
     position: number;
+    id?: string;
     identifier: string;
     type?: string;
     from?: [string, string] | null;
@@ -793,9 +1153,13 @@ export interface WoodsMapFlowOverlayPayload {
   }>;
 }
 
-export function fromWoodsMapFlowOverlay(raw: WoodsMapFlowOverlayPayload): ArchFlowOverlay {
+export function fromWoodsMapFlowOverlay(
+  raw: WoodsMapFlowOverlayPayload,
+  snapshotBinding?: SnapshotBindingCertificate
+): ArchFlowOverlay {
   const steps = (raw.steps ?? []).map((s, idx) => ({
     position: typeof s.position === 'number' ? s.position : idx + 1,
+    ...(s.id !== undefined ? { id: s.id } : {}),
     identifier: s.identifier,
     type: s.type,
     from: s.from ?? null,
@@ -812,13 +1176,18 @@ export function fromWoodsMapFlowOverlay(raw: WoodsMapFlowOverlayPayload): ArchFl
           reason: u.reason.trim()
         }))
     : undefined;
+  const resolvedBinding = reconcileSnapshotBindings({
+    explicit: [snapshotBinding, raw.snapshotBinding, raw.snapshot_binding],
+    wrappers: [raw.provenance]
+  });
   return {
     entryPoint: raw.entry_point,
     route: raw.route ?? undefined,
     total: raw.total ?? steps.length,
     steps,
     ...(unmatched && unmatched.length > 0 ? { unmatched } : {}),
-    ...(raw.truncated ? { truncated: true } : {})
+    ...(raw.truncated ? { truncated: true } : {}),
+    ...(resolvedBinding ? { snapshotBinding: resolvedBinding } : {})
   };
 }
 
@@ -826,6 +1195,7 @@ export interface WoodsMapBlastOverlayPayload {
   label?: string;
   focus?: Array<string | [string, string]>;
   affected?: Array<{
+    id?: string;
     identifier: string;
     type?: string;
     distance?: number;
@@ -835,21 +1205,33 @@ export interface WoodsMapBlastOverlayPayload {
   }>;
   risk?: Array<string | [string, string]>;
   changed?: Array<string | [string, string]>;
+  snapshot_binding?: WoodsMapSnapshotBindingPayload | null;
+  snapshotBinding?: SnapshotBindingCertificate | null;
+  provenance?: WoodsMapSnapshotBindingPayload | null;
 }
 
 export function fromWoodsMapBlastOverlay(
   raw: WoodsMapBlastOverlayPayload | Array<string | [string, string]>,
-  focus: TypedUnitRef[] = []
+  focus: TypedUnitRef[] = [],
+  snapshotBinding?: SnapshotBindingCertificate
 ): ArchBlastOverlay {
   if (Array.isArray(raw)) {
     const affected: ArchBlastAffected[] = raw.map((entry) =>
       typeof entry === 'string'
         ? { identifier: entry, distance: 1 }
-        : { identifier: entry[0], type: entry[1], distance: 1 }
+        : Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && typeof entry[1] === 'string'
+          ? { identifier: entry[0], type: entry[1], distance: 1 }
+          : { distance: 1 }
     );
-    return { focus, affected };
+    const resolvedBinding = reconcileSnapshotBindings({ explicit: [snapshotBinding] });
+    return {
+      focus,
+      affected,
+      ...(resolvedBinding ? { snapshotBinding: resolvedBinding } : {})
+    };
   }
   const affected: ArchBlastAffected[] = (raw.affected ?? []).map((a) => ({
+    ...(a.id !== undefined ? { id: a.id } : {}),
     identifier: a.identifier,
     type: a.type,
     distance: a.distance === 2 ? 2 : a.distance === 3 ? 3 : 1,
@@ -857,12 +1239,17 @@ export function fromWoodsMapBlastOverlay(
     from: a.from,
     path: a.path
   }));
+  const resolvedBinding = reconcileSnapshotBindings({
+    explicit: [snapshotBinding, raw.snapshotBinding, raw.snapshot_binding],
+    wrappers: [raw.provenance]
+  });
   return {
     label: raw.label,
     focus: (raw.focus ?? focus) as TypedUnitRef[],
     affected,
     riskIds: raw.risk as TypedUnitRef[] | undefined,
-    changedIds: raw.changed as TypedUnitRef[] | undefined
+    changedIds: raw.changed as TypedUnitRef[] | undefined,
+    ...(resolvedBinding ? { snapshotBinding: resolvedBinding } : {})
   };
 }
 
@@ -874,12 +1261,46 @@ export interface WoodsMapTimelineCommitPayload {
   units?: Array<string | [string, string]>;
 }
 
-export function fromWoodsMapTimelineOverlay(raw: WoodsMapTimelineCommitPayload[]): ArchTimelineCommit[] {
-  return raw.map((c) => ({
+export interface WoodsMapTimelineOverlayPayload {
+  label?: string;
+  commits: WoodsMapTimelineCommitPayload[];
+  snapshot_binding?: WoodsMapSnapshotBindingPayload | null;
+  snapshotBinding?: SnapshotBindingCertificate | null;
+  provenance?: WoodsMapSnapshotBindingPayload | null;
+}
+
+export function fromWoodsMapTimelineOverlay(raw: WoodsMapTimelineCommitPayload[]): ArchTimelineCommit[];
+export function fromWoodsMapTimelineOverlay(
+  raw: WoodsMapTimelineOverlayPayload,
+  snapshotBinding?: SnapshotBindingCertificate
+): ArchTimelineOverlay;
+export function fromWoodsMapTimelineOverlay(
+  raw: WoodsMapTimelineCommitPayload[] | WoodsMapTimelineOverlayPayload,
+  snapshotBinding?: SnapshotBindingCertificate
+): ArchTimelineCommit[] | ArchTimelineOverlay {
+  if (Array.isArray(raw)) {
+    return raw.map((c) => ({
+      sha: c.sha,
+      date: c.date,
+      author: c.author,
+      message: c.message,
+      units: (c.units ?? []) as TypedUnitRef[]
+    }));
+  }
+  const commits: ArchTimelineCommit[] = (raw.commits ?? []).map((c) => ({
     sha: c.sha,
     date: c.date,
     author: c.author,
     message: c.message,
     units: (c.units ?? []) as TypedUnitRef[]
   }));
+  const resolvedBinding = reconcileSnapshotBindings({
+    explicit: [snapshotBinding, raw.snapshotBinding, raw.snapshot_binding],
+    wrappers: [raw.provenance]
+  });
+  return {
+    ...(raw.label ? { label: raw.label } : {}),
+    commits,
+    ...(resolvedBinding ? { snapshotBinding: resolvedBinding } : {})
+  };
 }
