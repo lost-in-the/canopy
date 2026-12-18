@@ -393,9 +393,16 @@ export function applyDiff(baseGraph: ArchGraphV1, diff: ArchDiffV1): ApplyDiffRe
     }
   }
 
+  let nextMeta = baseGraph.meta;
+  if (baseGraph.meta?.snapshotBinding !== undefined) {
+    nextMeta = { ...baseGraph.meta };
+    nextMeta.snapshotBinding = undefined;
+  }
+
   return {
     graph: {
       ...baseGraph,
+      ...(nextMeta !== undefined ? { meta: nextMeta } : {}),
       generation: `${baseGraph.generation}+${diffHash}`,
       nodes,
       edges

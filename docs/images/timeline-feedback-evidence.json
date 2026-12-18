@@ -1,0 +1,310 @@
+{
+  "evidenceClass": "real component; explicitly synthetic fixture; native DPR1; no runtime attestation",
+  "componentBundleSha256": "02cd452acd4e56744c28b84ed2f16bceda6816dfc10b8d5d02b9ee64183903ff",
+  "rows": [
+    {
+      "file": "synthetic-timeline-bound-1440.png",
+      "width": 1440,
+      "height": 1000,
+      "sha256": "f09784be27ac1e59e9825fa6639dbe10a2520deb1e7c56e4a3720f0cdd68ae69",
+      "state": {
+        "binding": {
+          "status": "bound",
+          "bound": true,
+          "snapshotConsistent": true,
+          "detail": "Bound to synthetic/timeline-demo@synthetic-re (clean · synthetic-gen) — static snapshot consistency only (unauthenticated; runtime not checked)",
+          "runtimeChecked": false,
+          "targetCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          },
+          "overlayCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          }
+        },
+        "markdown": "### Architecture Slice (full)\n\n> Generation: `synthetic-gen` · Grouping: `domainCluster` · Showing **2** cards / **0** edges (from **2** total units)\n\n> Snapshot binding: `synthetic/timeline-demo` @ `synthetic-rev` (`clean`) · Extraction: `synthetic-extraction` · Artifact: `synthetic-artifact` · Static snapshot consistency only (not cryptographically attested; runtime not checked)\n\n> Overlay binding: **Bound** (static snapshot consistency and slice unit attachment; unauthenticated, runtime not checked) — Bound to synthetic/timeline-demo@synthetic-re (clean · synthetic-gen) — static snapshot consistency only (unauthenticated; runtime not checked)\n\n```mermaid\nflowchart LR\n  m_583a5fbbd29285e6[\"Payment\"]\n  m_1992f55837eadf4d[\"Invoice\"]\n```\n",
+        "marks": 1,
+        "dpr": 1,
+        "fonts": "loaded",
+        "csp": []
+      },
+      "errors": []
+    },
+    {
+      "file": "synthetic-timeline-unmatched-1440.png",
+      "width": 1440,
+      "height": 1000,
+      "sha256": "618fd8780038e0616810aa2fe1a0385397d79e631883500f5d4f6e64eeff573b",
+      "state": {
+        "binding": {
+          "status": "unbound",
+          "bound": false,
+          "snapshotConsistent": true,
+          "reason": "no_matching_units",
+          "detail": "Snapshot matched, but 0 units attached to current slice (unit not in current slice)",
+          "runtimeChecked": false,
+          "targetCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          },
+          "overlayCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          }
+        },
+        "markdown": "### Architecture Slice (full)\n\n> Generation: `synthetic-gen` · Grouping: `domainCluster` · Showing **2** cards / **0** edges (from **2** total units)\n\n> Snapshot binding: `synthetic/timeline-demo` @ `synthetic-rev` (`clean`) · Extraction: `synthetic-extraction` · Artifact: `synthetic-artifact` · Static snapshot consistency only (not cryptographically attested; runtime not checked)\n\n> Overlay binding: **Unbound** (`no_matching_units`) — Snapshot matched, but 0 units attached to current slice (unit not in current slice)\n\n```mermaid\nflowchart LR\n  m_583a5fbbd29285e6[\"Payment\"]\n  m_1992f55837eadf4d[\"Invoice\"]\n```\n",
+        "marks": 0,
+        "focusedInput": "timeline-from",
+        "dpr": 1,
+        "fonts": "loaded",
+        "csp": []
+      },
+      "errors": []
+    },
+    {
+      "file": "synthetic-timeline-bound-960.png",
+      "width": 960,
+      "height": 1000,
+      "sha256": "205d095b0988618ebe1122a16d4d352ab70f01d63c569bd26a8a31da392b311a",
+      "state": {
+        "binding": {
+          "status": "bound",
+          "bound": true,
+          "snapshotConsistent": true,
+          "detail": "Bound to synthetic/timeline-demo@synthetic-re (clean · synthetic-gen) — static snapshot consistency only (unauthenticated; runtime not checked)",
+          "runtimeChecked": false,
+          "targetCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          },
+          "overlayCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          }
+        },
+        "markdown": "### Architecture Slice (full)\n\n> Generation: `synthetic-gen` · Grouping: `domainCluster` · Showing **2** cards / **0** edges (from **2** total units)\n\n> Snapshot binding: `synthetic/timeline-demo` @ `synthetic-rev` (`clean`) · Extraction: `synthetic-extraction` · Artifact: `synthetic-artifact` · Static snapshot consistency only (not cryptographically attested; runtime not checked)\n\n> Overlay binding: **Bound** (static snapshot consistency and slice unit attachment; unauthenticated, runtime not checked) — Bound to synthetic/timeline-demo@synthetic-re (clean · synthetic-gen) — static snapshot consistency only (unauthenticated; runtime not checked)\n\n```mermaid\nflowchart LR\n  m_583a5fbbd29285e6[\"Payment\"]\n  m_1992f55837eadf4d[\"Invoice\"]\n```\n",
+        "marks": 1,
+        "dpr": 1,
+        "fonts": "loaded",
+        "csp": []
+      },
+      "errors": []
+    },
+    {
+      "file": "synthetic-timeline-unmatched-960.png",
+      "width": 960,
+      "height": 1000,
+      "sha256": "179e2fe1e8032175e9c405671f6757b07cc3caa3eccb96f6b3ed4594fa259da9",
+      "state": {
+        "binding": {
+          "status": "unbound",
+          "bound": false,
+          "snapshotConsistent": true,
+          "reason": "no_matching_units",
+          "detail": "Snapshot matched, but 0 units attached to current slice (unit not in current slice)",
+          "runtimeChecked": false,
+          "targetCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          },
+          "overlayCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          }
+        },
+        "markdown": "### Architecture Slice (full)\n\n> Generation: `synthetic-gen` · Grouping: `domainCluster` · Showing **2** cards / **0** edges (from **2** total units)\n\n> Snapshot binding: `synthetic/timeline-demo` @ `synthetic-rev` (`clean`) · Extraction: `synthetic-extraction` · Artifact: `synthetic-artifact` · Static snapshot consistency only (not cryptographically attested; runtime not checked)\n\n> Overlay binding: **Unbound** (`no_matching_units`) — Snapshot matched, but 0 units attached to current slice (unit not in current slice)\n\n```mermaid\nflowchart LR\n  m_583a5fbbd29285e6[\"Payment\"]\n  m_1992f55837eadf4d[\"Invoice\"]\n```\n",
+        "marks": 0,
+        "focusedInput": "timeline-from",
+        "dpr": 1,
+        "fonts": "loaded",
+        "csp": []
+      },
+      "errors": []
+    },
+    {
+      "file": "synthetic-timeline-bound-640.png",
+      "width": 640,
+      "height": 1000,
+      "sha256": "480e4b317ec22ef219febb6cd64c3e54fcb501e90707dc6ae50da7c04b4ae230",
+      "state": {
+        "binding": {
+          "status": "bound",
+          "bound": true,
+          "snapshotConsistent": true,
+          "detail": "Bound to synthetic/timeline-demo@synthetic-re (clean · synthetic-gen) — static snapshot consistency only (unauthenticated; runtime not checked)",
+          "runtimeChecked": false,
+          "targetCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          },
+          "overlayCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          }
+        },
+        "markdown": "### Architecture Slice (full)\n\n> Generation: `synthetic-gen` · Grouping: `domainCluster` · Showing **2** cards / **0** edges (from **2** total units)\n\n> Snapshot binding: `synthetic/timeline-demo` @ `synthetic-rev` (`clean`) · Extraction: `synthetic-extraction` · Artifact: `synthetic-artifact` · Static snapshot consistency only (not cryptographically attested; runtime not checked)\n\n> Overlay binding: **Bound** (static snapshot consistency and slice unit attachment; unauthenticated, runtime not checked) — Bound to synthetic/timeline-demo@synthetic-re (clean · synthetic-gen) — static snapshot consistency only (unauthenticated; runtime not checked)\n\n```mermaid\nflowchart LR\n  m_583a5fbbd29285e6[\"Payment\"]\n  m_1992f55837eadf4d[\"Invoice\"]\n```\n",
+        "marks": 1,
+        "dpr": 1,
+        "fonts": "loaded",
+        "csp": []
+      },
+      "errors": []
+    },
+    {
+      "file": "synthetic-timeline-unmatched-640.png",
+      "width": 640,
+      "height": 1000,
+      "sha256": "1ce1bc140982ea05dc740d4a15022a6507907bd7a492deb1b863a80ad645ddd4",
+      "state": {
+        "binding": {
+          "status": "unbound",
+          "bound": false,
+          "snapshotConsistent": true,
+          "reason": "no_matching_units",
+          "detail": "Snapshot matched, but 0 units attached to current slice (unit not in current slice)",
+          "runtimeChecked": false,
+          "targetCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          },
+          "overlayCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          }
+        },
+        "markdown": "### Architecture Slice (full)\n\n> Generation: `synthetic-gen` · Grouping: `domainCluster` · Showing **2** cards / **0** edges (from **2** total units)\n\n> Snapshot binding: `synthetic/timeline-demo` @ `synthetic-rev` (`clean`) · Extraction: `synthetic-extraction` · Artifact: `synthetic-artifact` · Static snapshot consistency only (not cryptographically attested; runtime not checked)\n\n> Overlay binding: **Unbound** (`no_matching_units`) — Snapshot matched, but 0 units attached to current slice (unit not in current slice)\n\n```mermaid\nflowchart LR\n  m_583a5fbbd29285e6[\"Payment\"]\n  m_1992f55837eadf4d[\"Invoice\"]\n```\n",
+        "marks": 0,
+        "focusedInput": "timeline-from",
+        "dpr": 1,
+        "fonts": "loaded",
+        "csp": []
+      },
+      "errors": []
+    },
+    {
+      "file": "synthetic-timeline-bound-390.png",
+      "width": 390,
+      "height": 1000,
+      "sha256": "f043704ea1e559bcbb3a01d428bd8ac9b46e7efe646bf260432546f18f646f2a",
+      "state": {
+        "binding": {
+          "status": "bound",
+          "bound": true,
+          "snapshotConsistent": true,
+          "detail": "Bound to synthetic/timeline-demo@synthetic-re (clean · synthetic-gen) — static snapshot consistency only (unauthenticated; runtime not checked)",
+          "runtimeChecked": false,
+          "targetCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          },
+          "overlayCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          }
+        },
+        "markdown": "### Architecture Slice (full)\n\n> Generation: `synthetic-gen` · Grouping: `domainCluster` · Showing **2** cards / **0** edges (from **2** total units)\n\n> Snapshot binding: `synthetic/timeline-demo` @ `synthetic-rev` (`clean`) · Extraction: `synthetic-extraction` · Artifact: `synthetic-artifact` · Static snapshot consistency only (not cryptographically attested; runtime not checked)\n\n> Overlay binding: **Bound** (static snapshot consistency and slice unit attachment; unauthenticated, runtime not checked) — Bound to synthetic/timeline-demo@synthetic-re (clean · synthetic-gen) — static snapshot consistency only (unauthenticated; runtime not checked)\n\n```mermaid\nflowchart LR\n  m_583a5fbbd29285e6[\"Payment\"]\n  m_1992f55837eadf4d[\"Invoice\"]\n```\n",
+        "marks": 1,
+        "dpr": 1,
+        "fonts": "loaded",
+        "csp": []
+      },
+      "errors": []
+    },
+    {
+      "file": "synthetic-timeline-unmatched-390.png",
+      "width": 390,
+      "height": 1000,
+      "sha256": "8e1b27d3e452e57f608c61b0e1544b25a56da9f5b9da922dfe2242d57fa479b4",
+      "state": {
+        "binding": {
+          "status": "unbound",
+          "bound": false,
+          "snapshotConsistent": true,
+          "reason": "no_matching_units",
+          "detail": "Snapshot matched, but 0 units attached to current slice (unit not in current slice)",
+          "runtimeChecked": false,
+          "targetCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          },
+          "overlayCertificate": {
+            "repository": "synthetic/timeline-demo",
+            "revision": "synthetic-rev",
+            "workingTreeState": "clean",
+            "extractionId": "synthetic-extraction",
+            "generation": "synthetic-gen",
+            "artifactId": "synthetic-artifact"
+          }
+        },
+        "markdown": "### Architecture Slice (full)\n\n> Generation: `synthetic-gen` · Grouping: `domainCluster` · Showing **2** cards / **0** edges (from **2** total units)\n\n> Snapshot binding: `synthetic/timeline-demo` @ `synthetic-rev` (`clean`) · Extraction: `synthetic-extraction` · Artifact: `synthetic-artifact` · Static snapshot consistency only (not cryptographically attested; runtime not checked)\n\n> Overlay binding: **Unbound** (`no_matching_units`) — Snapshot matched, but 0 units attached to current slice (unit not in current slice)\n\n```mermaid\nflowchart LR\n  m_583a5fbbd29285e6[\"Payment\"]\n  m_1992f55837eadf4d[\"Invoice\"]\n```\n",
+        "marks": 0,
+        "focusedInput": "timeline-from",
+        "dpr": 1,
+        "fonts": "loaded",
+        "csp": []
+      },
+      "errors": []
+    }
+  ]
+}

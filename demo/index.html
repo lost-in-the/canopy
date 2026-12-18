@@ -16,6 +16,7 @@
 
     <div class="demo-group" role="group" aria-label="Dataset">
       <button type="button" class="demo-btn" data-dataset="thicket" aria-pressed="true">Thicket Rails 8</button>
+      <button type="button" class="demo-btn" data-dataset="synthetic-bound" aria-pressed="false" title="Small visibly labeled synthetic fixture for bound vs stale-unbound overlay demonstration">Synthetic (Overlays)</button>
       <button type="button" class="demo-btn" data-dataset="monolith" aria-pressed="false">10k Stress</button>
       <button type="button" class="demo-btn" data-dataset="self" aria-pressed="false">Self-Index</button>
       <button type="button" class="demo-btn" data-dataset="small" aria-pressed="false">Small</button>
@@ -30,8 +31,9 @@
       <button type="button" class="demo-btn" data-jump="hub">AppRecord</button>
     </div>
 
-    <div class="demo-group" id="overlay-controls" role="group" aria-label="WoodsMap overlays">
-      <button type="button" class="demo-btn" data-overlay="blast" aria-pressed="false">Blast</button>
+    <div class="demo-group hidden" id="overlay-controls" role="group" aria-label="Synthetic overlay binding demo">
+      <button type="button" class="demo-btn" data-overlay="blast" aria-pressed="false" title="Bound overlay on the synthetic demo fixture">Blast (synthetic bound)</button>
+      <button type="button" class="demo-btn" data-overlay="blast-unbound" aria-pressed="false" title="Demonstrates fail-closed unbound overlay (dirty/stale source state mismatch)">Blast (stale unbound)</button>
       <button type="button" class="demo-btn" data-overlay="flow" aria-pressed="false">Flow Overlay</button>
       <button type="button" class="demo-btn" data-overlay="timeline" aria-pressed="false">Timeline</button>
     </div>

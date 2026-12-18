@@ -1,7 +1,27 @@
 import { formatClaimCheck } from './diff.ts';
 import { evaluateFlow } from './flow.ts';
 import { compareCodePoints, sanitizeMermaidId } from './ids.ts';
-import type { ArchDiffV1, ArchFlow, ArchGraphV1, ArchSliceV1, ArchStateMachine, FlowSpan, VerifyDiffResult } from './types.ts';
+import {
+  resolveBlastOverlay,
+  resolveFlowOverlay,
+  resolveTimelineWindow,
+  verifySnapshotBinding
+} from './overlays.ts';
+import type {
+  ArchBlastOverlay,
+  ArchDiffV1,
+  ArchFlow,
+  ArchFlowOverlay,
+  ArchGraphV1,
+  ArchSliceV1,
+  ArchStateMachine,
+  ArchTimelineCommit,
+  ArchTimelineOverlay,
+  FlowSpan,
+  SnapshotBindingCertificate,
+  SnapshotBindingResult,
+  VerifyDiffResult
+} from './types.ts';
 
 /** Matches GitHub / WoodsMap::MermaidExport refusal threshold (65,536 UTF-8 bytes). */
 export const GITHUB_MERMAID_BYTE_BUDGET = 65536;
@@ -85,8 +105,140 @@ function mdInlineCode(text: string): string {
   return `\`${clean}\``;
 }
 
+function formatCertField(value: unknown): string {
+  if (value === undefined || value === null) return 'missing';
+  if (typeof value !== 'string') return 'invalid';
+  return value.trim().length > 0 ? value : 'missing';
+}
+
+function formatCertState(value: unknown): string {
+  if (value === undefined || value === null) return 'unspecified';
+  if (value === 'clean' || value === 'dirty') return value;
+  return typeof value === 'string' && value.trim().length > 0 ? `invalid:${value}` : 'invalid';
+}
+
+export type MarkdownOverlayInput =
+  | { kind: 'blast'; overlay: ArchBlastOverlay }
+  | { kind: 'flow'; overlay: ArchFlowOverlay }
+  | {
+      kind: 'timeline';
+      overlay: ArchTimelineCommit[] | ArchTimelineOverlay;
+      fromIndex?: number;
+      toIndex?: number;
+      snapshotBinding?: SnapshotBindingCertificate;
+    };
+
 function isSlice(input: ArchGraphV1 | ArchSliceV1): input is ArchSliceV1 {
   return input.schemaVersion === 'arch.slice.v1';
+}
+
+function collectOverlayCertificateAssertions(opts: {
+  overlay?: MarkdownOverlayInput;
+  overlayCertificate?: SnapshotBindingCertificate;
+  overlayBinding?: SnapshotBindingResult;
+}): Array<SnapshotBindingCertificate | null | undefined> {
+  const certs: Array<SnapshotBindingCertificate | null | undefined> = [];
+  if (opts.overlay !== undefined) {
+    if (opts.overlay.kind === 'timeline') {
+      if (!Array.isArray(opts.overlay.overlay)) {
+        certs.push(opts.overlay.overlay?.snapshotBinding);
+      }
+      certs.push(opts.overlay.snapshotBinding);
+    } else {
+      certs.push(opts.overlay.overlay?.snapshotBinding);
+    }
+  }
+  certs.push(opts.overlayCertificate);
+  if (opts.overlayBinding !== undefined) {
+    if (
+      typeof opts.overlayBinding === 'object' &&
+      opts.overlayBinding !== null &&
+      !Array.isArray(opts.overlayBinding)
+    ) {
+      certs.push(opts.overlayBinding.overlayCertificate);
+    } else {
+      certs.push(opts.overlayBinding as unknown as SnapshotBindingCertificate | null);
+    }
+  }
+  return certs;
+}
+
+function verifyOverlayCertificates(
+  input: ArchGraphV1 | ArchSliceV1,
+  certs: Array<SnapshotBindingCertificate | null | undefined>
+): SnapshotBindingResult {
+  const present = certs.filter((c) => c !== undefined);
+  if (present.length === 0) {
+    return verifySnapshotBinding(input, undefined);
+  }
+  let verified: SnapshotBindingResult | null = null;
+  for (const cert of present) {
+    const check = verifySnapshotBinding(input, cert);
+    if (!check.bound) return check;
+    verified = check;
+  }
+  return verified ?? verifySnapshotBinding(input, undefined);
+}
+
+function reconcileMarkdownOverlayBinding(
+  input: ArchGraphV1 | ArchSliceV1,
+  opts: {
+    overlay?: MarkdownOverlayInput;
+    overlayCertificate?: SnapshotBindingCertificate;
+    overlayBinding?: SnapshotBindingResult;
+  }
+): { binding: SnapshotBindingResult; attachmentChecked: boolean } | null {
+  if (opts.overlay === undefined && opts.overlayCertificate === undefined && opts.overlayBinding === undefined) {
+    return null;
+  }
+  const certCheck = verifyOverlayCertificates(input, collectOverlayCertificateAssertions(opts));
+  if (!certCheck.bound) {
+    return { binding: certCheck, attachmentChecked: false };
+  }
+  const inputUnbound =
+    opts.overlayBinding !== undefined &&
+    typeof opts.overlayBinding === 'object' &&
+    opts.overlayBinding !== null &&
+    !Array.isArray(opts.overlayBinding) &&
+    !opts.overlayBinding.bound
+      ? opts.overlayBinding
+      : null;
+
+  if (opts.overlay !== undefined && isSlice(input)) {
+    let resolvedBinding: SnapshotBindingResult;
+    if (opts.overlay.kind === 'blast') {
+      resolvedBinding = resolveBlastOverlay(input, opts.overlay.overlay).binding;
+    } else if (opts.overlay.kind === 'flow') {
+      resolvedBinding = resolveFlowOverlay(input, opts.overlay.overlay).binding;
+    } else {
+      const commits = Array.isArray(opts.overlay.overlay)
+        ? opts.overlay.overlay
+        : opts.overlay.overlay.commits;
+      const defaultTo = Math.max(0, commits.length - 1);
+      resolvedBinding = resolveTimelineWindow(
+        input,
+        opts.overlay.overlay,
+        opts.overlay.fromIndex ?? 0,
+        opts.overlay.toIndex ?? defaultTo,
+        opts.overlay.snapshotBinding
+      ).binding;
+    }
+    if (!resolvedBinding.bound) {
+      return { binding: resolvedBinding, attachmentChecked: true };
+    }
+    if (inputUnbound) {
+      return { binding: inputUnbound, attachmentChecked: true };
+    }
+    return { binding: resolvedBinding, attachmentChecked: true };
+  }
+
+  // Never trust caller-supplied bound:true; recompute against actual target input.
+  // Certificate equality alone proves snapshot consistency only, never current-slice unit attachment.
+  // Also never upgrade an already-unbound result (e.g. zero matching units) to Snapshot consistent.
+  if (inputUnbound) {
+    return { binding: inputUnbound, attachmentChecked: false };
+  }
+  return { binding: certCheck, attachmentChecked: false };
 }
 
 function finalizeMermaid(mermaid: string, maxBytes: number): MermaidExportResult {
@@ -316,6 +468,9 @@ export function toMarkdown(
     title?: string;
     diff?: ArchDiffV1;
     verify?: VerifyDiffResult;
+    overlay?: MarkdownOverlayInput;
+    overlayBinding?: SnapshotBindingResult;
+    overlayCertificate?: SnapshotBindingCertificate;
     direction?: 'LR' | 'TD';
   } = {}
 ): string {
@@ -332,6 +487,43 @@ export function toMarkdown(
     );
   } else {
     parts.push(`> Generation: ${mdInlineCode(input.generation)} · Nodes: **${input.nodes.length}** · Edges: **${input.edges.length}**`, '');
+  }
+
+  const cert = isSlice(input) ? input.snapshotBinding : input.meta?.snapshotBinding;
+  if (cert !== undefined) {
+    if (typeof cert !== 'object' || cert === null || Array.isArray(cert)) {
+      parts.push(
+        `> Snapshot binding: ${mdInlineCode('invalid')} · Static snapshot consistency only (not cryptographically attested; runtime not checked)`,
+        ''
+      );
+    } else {
+      const stateLabel = formatCertState(cert.workingTreeState);
+      parts.push(
+        `> Snapshot binding: ${mdInlineCode(formatCertField(cert.repository))} @ ${mdInlineCode(formatCertField(cert.revision))} (${mdInlineCode(stateLabel)}) · Extraction: ${mdInlineCode(formatCertField(cert.extractionId))} · Artifact: ${mdInlineCode(formatCertField(cert.artifactId))} · Static snapshot consistency only (not cryptographically attested; runtime not checked)`,
+        ''
+      );
+    }
+  }
+
+  const overlayReconciled = reconcileMarkdownOverlayBinding(input, opts);
+  if (overlayReconciled) {
+    const { binding: effective, attachmentChecked } = overlayReconciled;
+    if (effective.bound) {
+      if (attachmentChecked) {
+        parts.push(
+          `> Overlay binding: **Bound** (static snapshot consistency and slice unit attachment; unauthenticated, runtime not checked) — ${mdSafeText(effective.detail)}`,
+          ''
+        );
+      } else {
+        parts.push(
+          `> Overlay binding: **Snapshot consistent** (static snapshot consistency only; unit attachment not checked for exported target; unauthenticated, runtime not checked) — ${mdSafeText(effective.detail)}`,
+          ''
+        );
+      }
+    } else {
+      const reasonTag = effective.reason ? ` (${mdInlineCode(effective.reason)})` : '';
+      parts.push(`> Overlay binding: **Unbound**${reasonTag} — ${mdSafeText(effective.detail)}`, '');
+    }
   }
 
   if (mmd.ok) {

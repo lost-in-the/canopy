@@ -706,6 +706,27 @@ svg.scene.panning { cursor: grabbing; }
 }
 .ov-metric.m-good { color: var(--c-fresh); border-color: color-mix(in srgb, var(--c-fresh) 45%, var(--c-rule)); font-weight: 600; }
 .ov-metric.m-warn { color: var(--c-mod); border-color: color-mix(in srgb, var(--c-mod) 45%, var(--c-rule)); font-weight: 600; }
+.ov-binding {
+  font-family: var(--c-ff-data);
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 4px;
+  border: 1px solid var(--c-rule);
+}
+.ov-binding.is-bound {
+  color: var(--c-fresh);
+  border-color: color-mix(in srgb, var(--c-fresh) 55%, var(--c-rule));
+  background: color-mix(in srgb, var(--c-fresh) 12%, var(--c-bg));
+}
+.ov-binding.is-unbound {
+  color: var(--c-risk);
+  border-color: color-mix(in srgb, var(--c-risk) 60%, var(--c-rule));
+  background: color-mix(in srgb, var(--c-risk) 14%, var(--c-bg));
+}
+.ov-unbound-detail {
+  color: var(--c-mut);
+}
 .ov-btn.blink-btn.active,
 .ov-btn.blink-btn.active:hover,
 .ov-btn.blink-btn.active:focus-visible {

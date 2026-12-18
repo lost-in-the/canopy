@@ -38,6 +38,7 @@ document.addEventListener('securitypolicyviolation', (ev) => {
 /**
  * Enriches the real Thicket Rails 8.0.2 + Woods extracted graph with a matching
  * Branching Flow (`POST /flows/001`), State Machine, and sample `arch.diff.v1` proposal.
+ * Leaves the real extraction unbound absent a real extractor-issued certificate.
  */
 function enrichThicketGraph(graph) {
   const byIdent = (ident, type) =>
@@ -342,9 +343,98 @@ let activeDataset = 'thicket';
 let activeOverlay = null;
 const cache = new Map();
 
+function buildSyntheticOverlayFixture() {
+  const syntheticCert = {
+    repository: 'synthetic/canopy-overlay-demo',
+    revision: '0000000000000000000000000000000000000000',
+    workingTreeState: 'clean',
+    extractionId: 'synthetic-fixture:demo-v1',
+    generation: 'gen_synthetic_demo_1',
+    artifactId: 'demo/synthetic-overlay-fixture.json'
+  };
+  const graph = fromWoodsExport({
+    generation: syntheticCert.generation,
+    title: 'SYNTHETIC Fixture — Overlay Binding Demo (Not Extracted)',
+    snapshotBinding: syntheticCert,
+    units: [
+      { identifier: 'Billing::InvoicesController', type: 'controller', domain_cluster: 'Billing', package: 'packs/billing', namespace: 'Billing' },
+      { identifier: 'Billing::Invoice', type: 'service', domain_cluster: 'Billing', package: 'packs/billing', namespace: 'Billing' },
+      { identifier: 'Billing::Invoice', type: 'model', domain_cluster: 'Billing', package: 'packs/billing', namespace: 'Billing' },
+      { identifier: 'Billing::DeliverJob', type: 'job', domain_cluster: 'Billing', package: 'packs/billing', namespace: 'Billing' },
+      { identifier: 'Billing::Ledger', type: 'model', domain_cluster: 'Billing', package: 'packs/billing', namespace: 'Billing' }
+    ],
+    edges: [
+      { from: 'Billing::InvoicesController', from_type: 'controller', to: 'Billing::Invoice', to_type: 'service', via: 'call' },
+      { from: 'Billing::Invoice', from_type: 'service', to: 'Billing::Invoice', to_type: 'model', via: 'call' },
+      { from: 'Billing::Invoice', from_type: 'model', to: 'Billing::DeliverJob', to_type: 'job', via: 'enqueue', async: true },
+      { from: 'Billing::Invoice', from_type: 'model', to: 'Billing::Ledger', to_type: 'model', via: 'association' }
+    ]
+  });
+  graph.meta = {
+    ...(graph.meta ?? {}),
+    source: 'synthetic-demo-fixture',
+    description: 'Visibly labeled synthetic fixture used solely to demonstrate bound vs stale-unbound overlays.',
+    defaultView: 'flat'
+  };
+  return { graph, diff: null };
+}
+
+function buildSyntheticDemoOverlays(snapshotBinding) {
+  const blast = fromWoodsMapBlastOverlay({
+    label: 'SYNTHETIC Blast · Billing::Invoice (model)',
+    snapshotBinding,
+    focus: [['Billing::Invoice', 'model']],
+    affected: [
+      { identifier: 'Billing::Invoice', type: 'service', distance: 1, via: 'call' },
+      { identifier: 'Billing::DeliverJob', type: 'job', distance: 1, via: 'enqueue' },
+      { identifier: 'Billing::Ledger', type: 'model', distance: 1, via: 'association' },
+      { identifier: 'Billing::InvoicesController', type: 'controller', distance: 2, via: 'call' }
+    ],
+    risk: [['Billing::Invoice', 'service']]
+  });
+
+  const blastUnbound = fromWoodsMapBlastOverlay({
+    label: 'SYNTHETIC Blast · Stale Dirty Worktree',
+    snapshotBinding: {
+      ...snapshotBinding,
+      workingTreeState: 'dirty',
+      dirtyFingerprint: 'sha256:synthetic-uncommitted-drift'
+    },
+    focus: [['Billing::Invoice', 'model']],
+    affected: [
+      { identifier: 'Billing::Invoice', type: 'service', distance: 1, via: 'call' }
+    ]
+  });
+
+  const flow = fromWoodsMapFlowOverlay({
+    entry_point: 'Billing::InvoicesController#create',
+    route: 'POST /invoices (SYNTHETIC)',
+    snapshotBinding,
+    total: 4,
+    steps: [
+      { position: 1, identifier: 'Billing::InvoicesController', type: 'controller', from: null, to: null },
+      { position: 2, identifier: 'Billing::Invoice', type: 'service', from: ['Billing::InvoicesController', 'controller'], to: ['Billing::Invoice', 'service'] },
+      { position: 3, identifier: 'Billing::Invoice', type: 'model', from: ['Billing::Invoice', 'service'], to: ['Billing::Invoice', 'model'] },
+      { position: 4, identifier: 'Billing::DeliverJob', type: 'job', from: ['Billing::Invoice', 'model'], to: ['Billing::DeliverJob', 'job'] }
+    ]
+  });
+
+  const timeline = fromWoodsMapTimelineOverlay({
+    label: 'SYNTHETIC Timeline · Billing',
+    snapshotBinding,
+    commits: [
+      { sha: 'a1b2c3d4', date: '2026-11-26', author: 'demo', message: 'Add Billing::Invoice model', units: [['Billing::Invoice', 'model'], ['Billing::Ledger', 'model']] },
+      { sha: 'b2c3d4e5', date: '2026-11-29', author: 'demo', message: 'Route InvoicesController through Invoice service', units: [['Billing::InvoicesController', 'controller'], ['Billing::Invoice', 'service']] },
+      { sha: 'c3d4e5f6', date: '2026-12-01', author: 'demo', message: 'Enqueue Billing::DeliverJob', units: [['Billing::Invoice', 'model'], ['Billing::DeliverJob', 'job']] }
+    ]
+  });
+
+  return { blast, blastUnbound, flow, timeline };
+}
+
 function syncQuickJumpLabels(name) {
-  quickJumps.classList.toggle('hidden', name === 'self');
-  overlayControls.classList.toggle('hidden', name !== 'thicket');
+  quickJumps.classList.toggle('hidden', name === 'self' || name === 'synthetic-bound');
+  overlayControls.classList.toggle('hidden', name !== 'synthetic-bound');
   const btnDiff = quickJumps.querySelector('[data-jump="diff"]');
   const btnEntity = quickJumps.querySelector('[data-jump="entity-hub"]');
   const btnHub = quickJumps.querySelector('[data-jump="hub"]');
@@ -368,46 +458,6 @@ function syncOverlayButtons() {
   }
 }
 
-function buildThicketOverlays() {
-  const blast = fromWoodsMapBlastOverlay({
-    label: 'Blast radius · HelpDesk',
-    focus: [['HelpDesk', 'model']],
-    affected: [
-      { identifier: 'FlowService050', type: 'service', distance: 1, via: 'code_reference' },
-      { identifier: 'ServicePolicy', type: 'model', distance: 1, via: 'belongs_to' },
-      { identifier: 'TicketThread', type: 'model', distance: 1, via: 'belongs_to' },
-      { identifier: 'table:help_desks', type: 'database_table', distance: 1, via: 'table' },
-      { identifier: 'Flows010Controller', type: 'controller', distance: 2, via: 'code_reference' },
-      { identifier: 'Flows020Controller', type: 'controller', distance: 2, via: 'code_reference' },
-      { identifier: 'FlowJob050', type: 'job', distance: 2, via: 'code_reference' },
-      { identifier: 'FlowService052', type: 'service', distance: 2, via: 'code_reference' },
-      { identifier: 'FlowService055', type: 'service', distance: 2, via: 'code_reference' }
-    ],
-    risk: [['FlowService050', 'service']]
-  });
-
-  const flow = fromWoodsMapFlowOverlay({
-    entry_point: 'Flows010Controller#flow_010',
-    route: 'POST /flows/010',
-    total: 4,
-    steps: [
-      { position: 1, identifier: 'Flows010Controller', type: 'controller', from: null, to: null },
-      { position: 2, identifier: 'FlowService050', type: 'service', from: ['Flows010Controller', 'controller'], to: ['FlowService050', 'service'] },
-      { position: 3, identifier: 'HelpDesk', type: 'model', from: ['FlowService050', 'service'], to: ['HelpDesk', 'model'] },
-      { position: 4, identifier: 'FlowJob050', type: 'job', from: ['FlowService050', 'service'], to: ['FlowJob050', 'job'] }
-    ]
-  });
-
-  const timeline = fromWoodsMapTimelineOverlay([
-    { sha: 'a1b2c3d4', date: '2026-11-26', author: 'dev', message: 'Add HelpDesk score index', units: [['HelpDesk', 'model'], ['table:help_desks', 'database_table']] },
-    { sha: 'b2c3d4e5', date: '2026-11-29', author: 'dev', message: 'Route Flows010Controller through FlowService050', units: [['Flows010Controller', 'controller'], ['FlowService050', 'service']] },
-    { sha: 'c3d4e5f6', date: '2026-12-01', author: 'dev', message: 'Enqueue FlowJob050 after score update', units: [['FlowService050', 'service'], ['FlowJob050', 'job']] },
-    { sha: 'd4e5f6a7', date: '2026-12-04', author: 'dev', message: 'Extract HelpDeskEventBus queue proposal', units: [['FlowService050', 'service'], ['HelpDeskEventBus', 'queue'], ['HelpDesk', 'model']] }
-  ]);
-
-  return { blast, flow, timeline };
-}
-
 async function loadDataset(name) {
   activeDataset = name;
   activeOverlay = null;
@@ -425,6 +475,16 @@ async function loadDataset(name) {
       cache.set('thicket', enrichThicketGraph(await res.json()));
     }
     const { graph, diff } = cache.get('thicket');
+    map.setAttribute('preset', 'rails-woods');
+    await map.setGraph(graph, diff);
+    return;
+  }
+
+  if (name === 'synthetic-bound') {
+    if (!cache.has('synthetic-bound')) {
+      cache.set('synthetic-bound', buildSyntheticOverlayFixture());
+    }
+    const { graph, diff } = cache.get('synthetic-bound');
     map.setAttribute('preset', 'rails-woods');
     await map.setGraph(graph, diff);
     return;
@@ -485,7 +545,7 @@ for (const btn of jumpBtns) {
 
 for (const btn of overlayBtns) {
   btn.addEventListener('click', async () => {
-    if (activeDataset !== 'thicket') return;
+    if (activeDataset !== 'synthetic-bound') return;
     const kind = btn.dataset.overlay;
     if (activeOverlay === kind) {
       activeOverlay = null;
@@ -496,13 +556,12 @@ for (const btn of overlayBtns) {
     activeOverlay = kind;
     syncOverlayButtons();
     await map.setView('architecture');
-    if (map.activeSlice?.scopeContainerId !== 'syn:grp:domainCluster:HelpDesk') {
-      await map.drillIntoContainer('HelpDesk');
-    }
-    const overlays = buildThicketOverlays();
+    const syntheticCert = cache.get('synthetic-bound')?.graph?.meta?.snapshotBinding;
+    const overlays = buildSyntheticDemoOverlays(syntheticCert);
     if (kind === 'blast') map.setBlastOverlay(overlays.blast);
+    else if (kind === 'blast-unbound') map.setBlastOverlay(overlays.blastUnbound);
     else if (kind === 'flow') map.setFlowOverlay(overlays.flow);
-    else if (kind === 'timeline') map.setTimelineOverlay(overlays.timeline, { from: 1, to: 3 });
+    else if (kind === 'timeline') map.setTimelineOverlay(overlays.timeline, { from: 0, to: 2 });
   });
 }
 

@@ -838,10 +838,19 @@ describe('Deterministic zero-overlap edge-label placement', () => {
     expect(focused.truncation.reason).toContain('Diff focus');
   });
 
-  it('resolves woods-map Blast Radius, Flow Overlay, and Commit Timeline overlays accurately', () => {
+  it('resolves woods-map Blast Radius, Flow Overlay, and Commit Timeline overlays accurately when snapshot binding matches', () => {
+    const cert = {
+      repository: 'lost-in-the/thicket',
+      revision: '5a3908877167a5b8d313479675b9ae09e1e4f40b',
+      workingTreeState: 'clean' as const,
+      extractionId: 'woods@2.2.0:test-run-1',
+      generation: 'g_ov',
+      artifactId: 'woods/g_ov/dependency_graph.json'
+    };
     const graph = fromWoodsExport({
       generation: 'g_ov',
       title: 'Overlay Test',
+      snapshotBinding: cert,
       units: [
         { identifier: 'Flows011Controller', type: 'controller', domain_cluster: 'Entity052' },
         { identifier: 'FlowService051', type: 'service', domain_cluster: 'Entity052' },
@@ -857,9 +866,11 @@ describe('Deterministic zero-overlap edge-label placement', () => {
     });
     const idx = new GraphIndex(graph);
     const slice = idx.sliceContainer({ groupingMode: 'domainCluster', containerName: 'Entity052' });
+    expect(slice.snapshotBinding).toEqual(cert);
 
     const blast = fromWoodsMapBlastOverlay({
       label: 'Blast · Entity052',
+      snapshotBinding: cert,
       focus: [['Entity052', 'model']],
       affected: [
         { identifier: 'FlowService051', type: 'service', distance: 1 },
@@ -868,6 +879,8 @@ describe('Deterministic zero-overlap edge-label placement', () => {
       risk: [['FlowService051', 'service']]
     });
     const rBlast = resolveBlastOverlay(slice, blast);
+    expect(rBlast.binding.bound).toBe(true);
+    expect(rBlast.binding.runtimeChecked).toBe(false);
     expect(rBlast.focusIds.size).toBe(1);
     expect(rBlast.directCount).toBe(1);
     expect(rBlast.transitiveCount).toBe(1);
@@ -877,6 +890,7 @@ describe('Deterministic zero-overlap edge-label placement', () => {
     const flow = fromWoodsMapFlowOverlay({
       entry_point: 'Flows011Controller#flow_051',
       route: 'POST /flows/051',
+      snapshotBinding: cert,
       total: 5,
       truncated: true,
       steps: [
@@ -890,6 +904,8 @@ describe('Deterministic zero-overlap edge-label placement', () => {
       ]
     });
     const rFlow = resolveFlowOverlay(slice, flow);
+    expect(rFlow.binding.bound).toBe(true);
+    expect(rFlow.binding.runtimeChecked).toBe(false);
     expect(rFlow.drawnSteps).toHaveLength(3);
     expect(rFlow.unmatchedSteps).toHaveLength(1);
     expect(rFlow.truncated).toBe(true);
@@ -899,14 +915,19 @@ describe('Deterministic zero-overlap edge-label placement', () => {
     ]);
     expect(rFlow.drawnEdgeIds.size).toBe(2);
 
-    const commits = fromWoodsMapTimelineOverlay([
-      { sha: '11111111', date: '2026-11-28', message: 'Touch Entity052', units: [['Entity052', 'model']] },
-      { sha: '22222222', date: '2026-12-01', message: 'Touch FlowService051', units: [['FlowService051', 'service'], ['FlowJob001', 'job']] }
-    ]);
-    const rTimeSingle = resolveTimelineWindow(slice, commits, 0, 0);
+    const timeline = fromWoodsMapTimelineOverlay({
+      snapshotBinding: cert,
+      commits: [
+        { sha: '11111111', date: '2026-11-28', message: 'Touch Entity052', units: [['Entity052', 'model']] },
+        { sha: '22222222', date: '2026-12-01', message: 'Touch FlowService051', units: [['FlowService051', 'service'], ['FlowJob001', 'job']] }
+      ]
+    });
+    const rTimeSingle = resolveTimelineWindow(slice, timeline, 0, 0);
+    expect(rTimeSingle.binding.bound).toBe(true);
     expect(rTimeSingle.drawnCount).toBe(1);
     expect(rTimeSingle.spanLabel).toContain('1111111');
-    const rTimeAll = resolveTimelineWindow(slice, commits, 0, 1);
+    const rTimeAll = resolveTimelineWindow(slice, timeline, 0, 1);
+    expect(rTimeAll.binding.bound).toBe(true);
     expect(rTimeAll.drawnCount).toBe(3);
     expect(rTimeAll.commitCount).toBe(2);
   });

@@ -19,6 +19,7 @@ import type {
   SliceEdge,
   SliceNode,
   SliceNodeFacets,
+  SnapshotBindingCertificate,
   UnloadedStub
 } from './types.ts';
 
@@ -357,6 +358,42 @@ export class GraphIndex {
     return node.memberships?.[mode] || UNASSIGNED_GROUP;
   }
 
+  private cloneSnapshotBinding(raw: SnapshotBindingCertificate): SnapshotBindingCertificate {
+    if (typeof raw !== 'object' || raw === null) {
+      return raw;
+    }
+    if (Array.isArray(raw)) {
+      return [...raw] as unknown as SnapshotBindingCertificate;
+    }
+    const copy: Record<string, unknown> = {};
+    const keys = [
+      'repository',
+      'revision',
+      'workingTreeState',
+      'dirtyFingerprint',
+      'extractionId',
+      'generation',
+      'artifactId'
+    ] as const;
+    const src = raw as unknown as Record<string, unknown>;
+    for (const k of keys) {
+      if (Object.hasOwn(src, k) && src[k] !== undefined) {
+        const val = src[k];
+        copy[k] = Array.isArray(val)
+          ? [...val]
+          : typeof val === 'object' && val !== null
+            ? { ...(val as Record<string, unknown>) }
+            : val;
+      }
+    }
+    return copy as unknown as SnapshotBindingCertificate;
+  }
+
+  private sliceProvenance(): Pick<ArchSliceV1, 'snapshotBinding'> {
+    const raw = this.graph.meta?.snapshotBinding;
+    return raw !== undefined ? { snapshotBinding: this.cloneSnapshotBinding(raw) } : {};
+  }
+
   sliceOverview(opts: OverviewOptions = {}): ArchSliceV1 {
     const mode: GroupingMode = opts.groupingMode ?? 'domainCluster';
     const maxGroups = opts.maxGroups ?? 14;
@@ -476,6 +513,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'overview',
       groupingMode: mode,
       nodes,
@@ -550,9 +588,10 @@ export class GraphIndex {
       return {
         id: n.id,
         label: n.label ?? n.identifier,
-        identifier: grp && grp !== UNASSIGNED_GROUP ? grp : undefined,
+        identifier: n.identifier,
         type: n.type,
         kind: n.type,
+        lane: grp && grp !== UNASSIGNED_GROUP ? grp : n.layer,
         synthetic: false,
         status: n.status ?? 'existing',
         badges: badges.length > 0 ? badges : undefined,
@@ -587,6 +626,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'full',
       groupingMode: mode,
       nodes,
@@ -844,6 +884,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'container',
       groupingMode: mode,
       scopeContainerId: syntheticGroupId(mode, opts.containerName),
@@ -885,6 +926,7 @@ export class GraphIndex {
       return {
         schemaVersion: 'arch.slice.v1',
         generation: this.graph.generation,
+        ...this.sliceProvenance(),
         viewKind: 'neighborhood',
         groupingMode: mode,
         focusNodeId: opts.nodeId,
@@ -1006,6 +1048,7 @@ export class GraphIndex {
       return {
         schemaVersion: 'arch.slice.v1',
         generation: this.graph.generation,
+        ...this.sliceProvenance(),
         viewKind: 'neighborhood',
         groupingMode: mode,
         focusNodeId: focus.id,
@@ -1090,6 +1133,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'neighborhood',
       groupingMode: mode,
       focusNodeId: focus.id,
@@ -1182,6 +1226,7 @@ export class GraphIndex {
     return {
       schemaVersion: 'arch.slice.v1',
       generation: this.graph.generation,
+      ...this.sliceProvenance(),
       viewKind: 'neighborhood',
       groupingMode: mode,
       focusNodeId: focus.id,
