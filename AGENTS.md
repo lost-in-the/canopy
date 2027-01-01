@@ -2,6 +2,12 @@
 
 Strict-CSP, Trusted-Types architecture visualization Web Component and headless TypeScript core for 10,000+ unit monoliths (`lost-in-the/woods` & `woods-map`).
 
+## Mission
+
+Help people and agents trace problems to their causes and changes to their effects. Show the evidence and its limits.
+
+Make architecture easier to change. Compare a proposed refactor with what actually changed. A simpler diagram must preserve the paths it claims to show, even when it groups files together.
+
 ## Where things live
 
 | Path | Role | What it holds |
